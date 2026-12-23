@@ -320,7 +320,7 @@
     flex-shrink: 0;
   }
 
-  .btn:hover { filter: brightness(1.1); }
+  .btn:hover { filter: brightness(1.08); }
   .btn:active { transform: scale(0.985); }
   .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
@@ -433,11 +433,84 @@
     padding: 20px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
   }
 
   .panel h3 { font-size: 15px; font-weight: 700; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+
+  /* Görünüm / Tema Seçici */
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
+    gap: 8px;
+  }
+
+  .theme-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 11px;
+    border-radius: var(--r-btn);
+    border: 1px solid var(--border);
+    background: var(--input);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .theme-chip:hover {
+    border-color: var(--accent);
+  }
+
+  .theme-chip.active {
+    border: 2px solid var(--accent);
+    background: var(--active-nav);
+    padding: 8px 10px;
+  }
+
+  .theme-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+  }
+
+  .color-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .color-pick {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: var(--r-btn);
+    border: 1px solid var(--border);
+    background: var(--input);
+  }
+
+  .color-pick input[type="color"] {
+    width: 34px;
+    height: 28px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .color-hex {
+    font-family: Consolas, monospace;
+    font-size: 12.5px;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
 
   .notes-box {
     background: var(--input);
@@ -619,7 +692,43 @@
     <section class="page" id="tab-settings">
       <div>
         <h1 class="title">Ayarlar</h1>
-        <p class="subtitle">Uygulama güncellemeleri, yerel araç kurulumları ve log kayıtları.</p>
+        <p class="subtitle">Görünüm temaları, uygulama güncellemeleri, yerel araç kurulumları ve log kayıtları.</p>
+      </div>
+
+      <div class="panel">
+        <div class="row" style="justify-content:space-between;">
+          <h3>Görünüm</h3>
+          <button class="btn" onclick="resetThemeCfg()">Varsayılana dön</button>
+        </div>
+
+        <div>
+          <label class="fld">Hazır Temalar</label>
+          <div id="theme-grid" class="theme-grid"></div>
+        </div>
+
+        <div class="color-grid">
+          <div>
+            <label class="fld">Vurgu Rengi</label>
+            <div class="color-pick">
+              <input type="color" id="pick-accent" value="#7aa7ff" />
+              <span class="color-hex" id="hex-accent">#7AA7FF</span>
+            </div>
+          </div>
+          <div>
+            <label class="fld">Arka Plan Rengi</label>
+            <div class="color-pick">
+              <input type="color" id="pick-bg" value="#131826" />
+              <span class="color-hex" id="hex-bg">#131826</span>
+            </div>
+          </div>
+          <div>
+            <label class="fld">Panel Rengi</label>
+            <div class="color-pick">
+              <input type="color" id="pick-panel" value="#1a2133" />
+              <span class="color-hex" id="hex-panel">#1A2133</span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="panel">
@@ -683,6 +792,154 @@ async function callTauri(cmd, args = {}) {
 let mode = 'video';
 let pendingUpdateUrl = null;
 
+/* --- Tema & Renk Özelleştirme --- */
+const THEME_KEY = 'bdv_theme_cfg_v1';
+const THEME_PRESETS = {
+  lacivert: { name: 'Lacivert', bg: '#131826', panel: '#1a2133', border: '#303a55', activeNav: '#26304a', text: '#eef1f8', muted: '#a9b1c6', accent: '#7aa7ff', ok: '#5fd3a3' },
+  siyah:    { name: 'Siyah',    bg: '#0a0b0e', panel: '#14161c', border: '#272b36', activeNav: '#1f232d', text: '#f4f6fb', muted: '#9aa3b2', accent: '#e5e7eb', ok: '#5fd3a3' },
+  mavi:     { name: 'Mavi',     bg: '#0d1a2d', panel: '#132642', border: '#23406b', activeNav: '#1b355c', text: '#edf4ff', muted: '#9db8e0', accent: '#3b82f6', ok: '#4ade80' },
+  mor:      { name: 'Mor',      bg: '#161026', panel: '#211838', border: '#3b2b63', activeNav: '#2f2250', text: '#f6f2ff', muted: '#b9aad9', accent: '#a855f7', ok: '#5fd3a3' },
+  yesil:    { name: 'Yeşil',    bg: '#0b1d18', panel: '#122c24', border: '#214d40', activeNav: '#193d32', text: '#ebfdf6', muted: '#95c9b8', accent: '#22c55e', ok: '#6ee7b7' },
+  turuncu:  { name: 'Turuncu',  bg: '#1f1410', panel: '#2c1d17', border: '#4d3228', activeNav: '#3d271f', text: '#fff5ef', muted: '#d6b2a3', accent: '#f97316', ok: '#5fd3a3' },
+  acik:     { name: 'Açık',     bg: '#f2f4f8', panel: '#ffffff', border: '#d6dce6', activeNav: '#e3e8f2', text: '#111827', muted: '#5b657a', accent: '#2563eb', ok: '#15803d' }
+};
+
+function hexToRgb(hex) {
+  const c = (hex || '').replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(c)) return { r: 19, g: 24, b: 38 };
+  return {
+    r: parseInt(c.slice(0, 2), 16),
+    g: parseInt(c.slice(2, 4), 16),
+    b: parseInt(c.slice(4, 6), 16)
+  };
+}
+
+function rgbToHex(r, g, b) {
+  const clamp = (n) => Math.max(0, Math.min(255, Math.round(n)));
+  return '#' + [clamp(r), clamp(g), clamp(b)].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+
+function mixHex(a, b, t) {
+  const ca = hexToRgb(a);
+  const cb = hexToRgb(b);
+  return rgbToHex(
+    ca.r + (cb.r - ca.r) * t,
+    ca.g + (cb.g - ca.g) * t,
+    ca.b + (cb.b - ca.b) * t
+  );
+}
+
+function luminance(hex) {
+  const { r, g, b } = hexToRgb(hex);
+  const toLin = (v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+}
+
+function readableTextOn(hex) {
+  return luminance(hex) > 0.36 ? '#0d1220' : '#eef1f8';
+}
+
+function loadThemeCfg() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(THEME_KEY) || '{}');
+    if (parsed && parsed.bg && parsed.panel && parsed.accent) return parsed;
+  } catch {}
+  return { preset: 'lacivert', bg: '#131826', panel: '#1a2133', accent: '#7aa7ff' };
+}
+
+function applyThemeCfg(cfg) {
+  const preset = THEME_PRESETS[cfg.preset];
+  const isExactPreset = preset
+    && preset.bg.toLowerCase() === cfg.bg.toLowerCase()
+    && preset.panel.toLowerCase() === cfg.panel.toLowerCase()
+    && preset.accent.toLowerCase() === cfg.accent.toLowerCase();
+
+  const isLightBg = luminance(cfg.bg) > 0.45;
+  const text = isExactPreset ? preset.text : readableTextOn(cfg.bg);
+  const muted = isExactPreset ? preset.muted : (isLightBg ? mixHex(text, '#ffffff', 0.36) : mixHex(text, cfg.bg, 0.34));
+  const border = isExactPreset ? preset.border : (isLightBg ? mixHex(cfg.bg, '#111827', 0.16) : mixHex(cfg.panel, '#ffffff', 0.14));
+  const activeNav = isExactPreset ? preset.activeNav : (isLightBg ? mixHex(cfg.bg, '#111827', 0.09) : mixHex(cfg.panel, '#ffffff', 0.08));
+  const accentFg = readableTextOn(cfg.accent);
+  const accentHover = luminance(cfg.accent) > 0.5 ? mixHex(cfg.accent, '#000000', 0.1) : mixHex(cfg.accent, '#ffffff', 0.12);
+  const acRgb = hexToRgb(cfg.accent);
+  const ok = isExactPreset ? preset.ok : (isLightBg ? '#15803d' : '#5fd3a3');
+
+  const r = document.documentElement.style;
+  r.setProperty('--bg', cfg.bg);
+  r.setProperty('--side', cfg.bg);
+  r.setProperty('--input', cfg.bg);
+  r.setProperty('--panel', cfg.panel);
+  r.setProperty('--border', border);
+  r.setProperty('--active-nav', activeNav);
+  r.setProperty('--text', text);
+  r.setProperty('--muted', muted);
+  r.setProperty('--accent', cfg.accent);
+  r.setProperty('--accent-hover', accentHover);
+  r.setProperty('--accent-fg', accentFg);
+  r.setProperty('--accent-soft', `rgba(${acRgb.r}, ${acRgb.g}, ${acRgb.b}, 0.16)`);
+  r.setProperty('--ok', ok);
+
+  const pAc = document.getElementById('pick-accent');
+  const pBg = document.getElementById('pick-bg');
+  const pPn = document.getElementById('pick-panel');
+  if (pAc) { pAc.value = cfg.accent; document.getElementById('hex-accent').textContent = cfg.accent.toUpperCase(); }
+  if (pBg) { pBg.value = cfg.bg; document.getElementById('hex-bg').textContent = cfg.bg.toUpperCase(); }
+  if (pPn) { pPn.value = cfg.panel; document.getElementById('hex-panel').textContent = cfg.panel.toUpperCase(); }
+
+  document.querySelectorAll('.theme-chip').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.preset === cfg.preset);
+  });
+}
+
+function saveThemeCfg(cfg) {
+  localStorage.setItem(THEME_KEY, JSON.stringify(cfg));
+  applyThemeCfg(cfg);
+}
+
+function selectPreset(key) {
+  const p = THEME_PRESETS[key];
+  if (!p) return;
+  saveThemeCfg({ preset: key, bg: p.bg, panel: p.panel, accent: p.accent });
+}
+
+function resetThemeCfg() {
+  selectPreset('lacivert');
+}
+
+function initThemeUI() {
+  const grid = document.getElementById('theme-grid');
+  if (grid) {
+    grid.innerHTML = '';
+    Object.entries(THEME_PRESETS).forEach(([key, t]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'theme-chip';
+      btn.dataset.preset = key;
+      btn.onclick = () => selectPreset(key);
+      btn.innerHTML = `<span class="theme-dot" style="background:${t.accent}"></span><span>${t.name}</span>`;
+      grid.appendChild(btn);
+    });
+  }
+
+  document.getElementById('pick-accent')?.addEventListener('input', (e) => {
+    const c = loadThemeCfg();
+    saveThemeCfg({ ...c, preset: 'ozel', accent: e.target.value });
+  });
+  document.getElementById('pick-bg')?.addEventListener('input', (e) => {
+    const c = loadThemeCfg();
+    saveThemeCfg({ ...c, preset: 'ozel', bg: e.target.value });
+  });
+  document.getElementById('pick-panel')?.addEventListener('input', (e) => {
+    const c = loadThemeCfg();
+    saveThemeCfg({ ...c, preset: 'ozel', panel: e.target.value });
+  });
+
+  applyThemeCfg(loadThemeCfg());
+}
+
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('progress', (ev) => {
     const p = ev.payload || {};
@@ -715,6 +972,7 @@ if (window.__TAURI__?.event?.listen) {
 }
 
 (async () => {
+  initThemeUI();
   try {
     const v = await callTauri('get_app_version');
     document.getElementById('ver-label').textContent = `v${v}`;
