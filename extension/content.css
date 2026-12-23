@@ -1,0 +1,364 @@
+.bdv-wrap {
+  --bdv-bg: #272727;
+  --bdv-bg-hover: #3a3a3a;
+  --bdv-fg: #f1f1f1;
+  --bdv-border: rgba(255, 255, 255, 0.14);
+  --bdv-track: rgba(255, 255, 255, 0.14);
+  --bdv-fill: rgba(255, 255, 255, 0.28);
+  --bdv-accent: #f1f1f1;
+  --bdv-blur: 10px;
+  --bdv-opacity: 0.86;
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 8px;
+  z-index: 9999;
+  font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* Açık tema */
+.bdv-wrap.bdv-light {
+  --bdv-bg: #f2f2f2;
+  --bdv-bg-hover: #e5e5e5;
+  --bdv-fg: #0f0f0f;
+  --bdv-border: rgba(0, 0, 0, 0.12);
+  --bdv-track: rgba(0, 0, 0, 0.10);
+  --bdv-fill: rgba(0, 0, 0, 0.16);
+  --bdv-accent: #0f0f0f;
+}
+
+/* Siteye özel nötr / uyumlu temalar */
+.bdv-wrap.bdv-site-youtube {
+  --bdv-bg: #272727;
+  --bdv-bg-hover: #3f3f3f;
+  --bdv-fg: #f1f1f1;
+  --bdv-border: rgba(255, 255, 255, 0.08);
+  --bdv-fill: rgba(255, 255, 255, 0.26);
+}
+.bdv-wrap.bdv-site-youtube.bdv-light {
+  --bdv-bg: #f2f2f2;
+  --bdv-bg-hover: #e5e5e5;
+  --bdv-fg: #0f0f0f;
+  --bdv-border: rgba(0, 0, 0, 0.08);
+  --bdv-fill: rgba(0, 0, 0, 0.15);
+}
+
+.bdv-wrap.bdv-site-x {
+  --bdv-bg: rgba(22, 24, 28, 0.88);
+  --bdv-bg-hover: #2c2f36;
+  --bdv-fg: #e7e9ea;
+  --bdv-border: rgba(113, 118, 123, 0.35);
+  --bdv-fill: rgba(231, 233, 234, 0.22);
+}
+.bdv-wrap.bdv-site-x.bdv-light {
+  --bdv-bg: #eff3f4;
+  --bdv-bg-hover: #e1e6e8;
+  --bdv-fg: #0f1419;
+  --bdv-border: rgba(15, 20, 25, 0.14);
+}
+
+.bdv-wrap.bdv-site-instagram {
+  --bdv-bg: rgba(38, 38, 38, 0.88);
+  --bdv-bg-hover: rgba(54, 54, 54, 0.96);
+  --bdv-fg: #fafafa;
+  --bdv-border: rgba(255, 255, 255, 0.18);
+  --bdv-fill: rgba(255, 255, 255, 0.24);
+}
+.bdv-wrap.bdv-site-instagram.bdv-light {
+  --bdv-bg: rgba(239, 239, 239, 0.94);
+  --bdv-bg-hover: #dbdbdb;
+  --bdv-fg: #262626;
+  --bdv-border: rgba(0, 0, 0, 0.12);
+}
+
+.bdv-wrap.bdv-site-tiktok {
+  --bdv-bg: rgba(28, 28, 32, 0.88);
+  --bdv-bg-hover: rgba(48, 48, 54, 0.95);
+  --bdv-fg: #ffffff;
+  --bdv-border: rgba(255, 255, 255, 0.16);
+  --bdv-fill: rgba(254, 44, 85, 0.45);
+}
+
+.bdv-wrap.bdv-site-reddit {
+  --bdv-bg: #1a1a1b;
+  --bdv-bg-hover: #2d2e30;
+  --bdv-fg: #d7dadc;
+  --bdv-border: rgba(255, 255, 255, 0.14);
+  --bdv-fill: rgba(255, 69, 0, 0.40);
+}
+.bdv-wrap.bdv-site-reddit.bdv-light {
+  --bdv-bg: #eaedef;
+  --bdv-bg-hover: #dbe0e4;
+  --bdv-fg: #0f1a1c;
+  --bdv-border: rgba(0, 0, 0, 0.12);
+}
+
+.bdv-wrap.bdv-site-pornhub {
+  --bdv-bg: rgba(20, 20, 20, 0.92);
+  --bdv-bg-hover: #292929;
+  --bdv-fg: #ffffff;
+  --bdv-border: rgba(255, 153, 0, 0.38);
+  --bdv-fill: rgba(255, 153, 0, 0.45);
+}
+
+.bdv-wrap.bdv-site-rule34 {
+  --bdv-bg: rgba(28, 33, 38, 0.92);
+  --bdv-bg-hover: #2c353d;
+  --bdv-fg: #e2e8f0;
+  --bdv-border: rgba(170, 229, 163, 0.32);
+  --bdv-fill: rgba(140, 210, 140, 0.38);
+}
+
+/* Ana buton (animasyonla genişleyen ilerleme kapsülü) */
+.bdv-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  min-width: 82px;
+  max-width: 240px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--bdv-border);
+  background: var(--bdv-bg);
+  color: var(--bdv-fg);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  backdrop-filter: blur(var(--bdv-blur, 10px));
+  -webkit-backdrop-filter: blur(var(--bdv-blur, 10px));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  transition:
+    min-width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    padding 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.16s ease,
+    border-color 0.2s ease,
+    transform 0.12s ease;
+}
+
+.bdv-btn:hover {
+  background: var(--bdv-bg-hover);
+}
+
+.bdv-btn:active {
+  transform: scale(0.97);
+}
+
+.bdv-btn.bdv-working {
+  min-width: 168px;
+  padding: 0 14px;
+  justify-content: flex-start;
+  cursor: default;
+}
+
+.bdv-btn.bdv-ok {
+  min-width: 112px;
+  background: #14532d !important;
+  border-color: rgba(74, 222, 128, 0.55) !important;
+  color: #ecfdf5 !important;
+}
+
+.bdv-btn.bdv-err {
+  min-width: 120px;
+  background: #7f1d1d !important;
+  border-color: rgba(248, 113, 113, 0.55) !important;
+  color: #fef2f2 !important;
+}
+
+/* Buton içi animasyonlu dolum barı */
+.bdv-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  background: var(--bdv-fill);
+  pointer-events: none;
+  transition: width 0.25s linear;
+  z-index: 0;
+}
+
+.bdv-content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  justify-content: center;
+}
+
+.bdv-btn.bdv-working .bdv-content {
+  justify-content: space-between;
+}
+
+.bdv-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bdv-pct {
+  font-size: 12px;
+  font-weight: 700;
+  opacity: 0.92;
+  display: none;
+}
+
+.bdv-btn.bdv-working .bdv-pct {
+  display: inline;
+}
+
+.bdv-compact .bdv-btn {
+  height: 28px;
+  min-width: 68px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 4px;
+}
+
+.bdv-compact .bdv-btn.bdv-working {
+  min-width: 146px;
+}
+
+.bdv-wrap svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.bdv-compact svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Video köşesine sabitlenen evrensel buton (container içine absolute -> kaydırmada sıfır gecikme) */
+.bdv-overlay {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  margin: 0;
+  z-index: 50;
+  opacity: var(--bdv-opacity, 0.86);
+  transition: opacity 0.16s ease;
+  pointer-events: auto;
+}
+
+.bdv-overlay:hover,
+.bdv-overlay.bdv-active {
+  opacity: 1;
+  z-index: 60;
+}
+
+/* document.body içine sabit açılan (overflow kırpmayan!) kalite menüsü */
+.bdv-menu {
+  position: fixed;
+  min-width: 210px;
+  background: rgba(24, 24, 27, 0.97);
+  backdrop-filter: blur(14px);
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 2147483647;
+  font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  transform-origin: top right;
+  animation: bdvPop 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bdv-menu.open {
+  display: flex;
+}
+
+@keyframes bdvPop {
+  from { opacity: 0; transform: scale(0.95) translateY(-4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.bdv-menu-head {
+  padding: 6px 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #a1a1aa;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 3px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.bdv-menu button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  background: transparent;
+  color: #f4f4f5;
+  border: none;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.bdv-menu button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.bdv-menu button.selected {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.bdv-menu button.selected::after {
+  content: "●";
+  font-size: 9px;
+  color: #4ade80;
+}
+
+.bdv-menu button.bdv-remote-opt {
+  margin-top: 3px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  color: #d4d4d8;
+  font-size: 12px;
+}
+
+.bdv-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 24px;
+  max-width: 340px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: rgba(24, 24, 27, 0.96);
+  backdrop-filter: blur(10px);
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
+  font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12.5px;
+  line-height: 1.4;
+  z-index: 2147483647;
+}
+
+.bdv-toast.ok {
+  border-color: rgba(74, 222, 128, 0.55);
+}
+
+.bdv-toast.err {
+  border-color: rgba(248, 113, 113, 0.65);
+}

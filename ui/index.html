@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="mono">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Bazen De Video</title>
+<style>
+  :root, [data-theme="mono"] {
+    --bg: #0a0a0b; --side: #050506; --panel: #121214; --input: #0a0a0b;
+    --border: rgba(255,255,255,0.10); --text: #fafafa; --muted: #a1a1aa;
+    --accent: #ffffff; --accent-hover: #e4e4e7; --accent-fg: #09090b; --accent-soft: rgba(255,255,255,0.08);
+    --ok: #86efac; --err: #fca5a5;
+    --btn-bf: none; --panel-bf: none; --radius: 10px;
+  }
+  [data-theme="ocean"] {
+    --bg: #0f172a; --side: #0b1120; --panel: #162033; --input: #0b1120;
+    --border: rgba(148,163,184,0.14); --text: #f8fafc; --muted: #94a3b8;
+    --accent: #3b82f6; --accent-hover: #2563eb; --accent-fg: #ffffff; --accent-soft: rgba(59,130,246,0.16);
+    --ok: #34d399; --err: #f87171;
+  }
+  [data-theme="purple"] {
+    --bg: #130c24; --side: #0c0718; --panel: #1c1236; --input: #0e081c;
+    --border: rgba(196,181,253,0.14); --text: #faf5ff; --muted: #a78bfa;
+    --accent: #9333ea; --accent-hover: #7e22ce; --accent-fg: #ffffff; --accent-soft: rgba(147,51,234,0.2);
+    --ok: #34d399; --err: #fb7185;
+  }
+  [data-theme="emerald"] {
+    --bg: #081c18; --side: #051310; --panel: #0e2a24; --input: #061613;
+    --border: rgba(94,234,212,0.14); --text: #ecfdf5; --muted: #6ee7b7;
+    --accent: #10b981; --accent-hover: #059669; --accent-fg: #052e16; --accent-soft: rgba(16,185,129,0.18);
+    --ok: #6ee7b7; --err: #fca5a5;
+  }
+  [data-theme="sunset"] {
+    --bg: #1c0f0c; --side: #140a08; --panel: #281511; --input: #160b09;
+    --border: rgba(253,186,116,0.14); --text: #fff7ed; --muted: #fdba74;
+    --accent: #f97316; --accent-hover: #ea580c; --accent-fg: #ffffff; --accent-soft: rgba(249,115,22,0.2);
+    --ok: #4ade80; --err: #fda4af;
+  }
+  [data-theme="light"] {
+    --bg: #f4f4f5; --side: #e4e4e7; --panel: #ffffff; --input: #fafafa;
+    --border: rgba(9,9,11,0.12); --text: #09090b; --muted: #71717a;
+    --accent: #09090b; --accent-hover: #27272a; --accent-fg: #ffffff; --accent-soft: rgba(9,9,11,0.08);
+    --ok: #15803d; --err: #b91c1c;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  html, body { height: 100%; width: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+  .shell { display: flex; height: 100vh; width: 100vw; overflow: hidden; }
+
+  .sidebar {
+    width: 230px; min-width: 230px; flex-shrink: 0; background: var(--side);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; padding: 16px 12px; gap: 6px;
+    overflow-x: hidden; overflow-y: auto;
+  }
+  .logo {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 8px 16px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
+    flex-shrink: 0; min-width: 0;
+  }
+  .logo-badge {
+    width: 34px; height: 34px; min-width: 34px; min-height: 34px; flex-shrink: 0;
+    border-radius: 10px; background: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; color: var(--accent-fg); font-size: 1rem; line-height: 1;
+  }
+  .logo-text { min-width: 0; flex: 1; line-height: 1.25; }
+  .logo-text b {
+    display: block; font-size: 0.94rem; letter-spacing: -0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .logo-text span {
+    display: block; font-size: 0.72rem; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .nav-btn {
+    width: 100%; flex-shrink: 0; text-align: left; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+    font-size: 0.9rem; font-weight: 600; cursor: pointer; transition: background 0.15s, color 0.15s;
+    display: flex; justify-content: space-between; align-items: center; white-space: nowrap;
+  }
+  .nav-btn:hover { background: var(--accent-soft); color: var(--text); }
+  .nav-btn.active { background: var(--accent); color: var(--accent-fg); }
+  .badge { background: #ef4444; color: #fff; font-size: 0.68rem; padding: 2px 6px; border-radius: 999px; flex-shrink: 0; }
+
+  .side-footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); flex-shrink: 0; }
+  .side-label { font-size: 0.72rem; color: var(--muted); margin-bottom: 8px; display: block; font-weight: 600; }
+  .themes { display: flex; gap: 8px; flex-wrap: wrap; }
+  .swatch { width: 20px; height: 20px; border-radius: 999px; border: 2px solid transparent; cursor: pointer; }
+  .swatch.active { border-color: var(--text); transform: scale(1.15); }
+  .swatch[data-t="mono"] { background: #18181b; box-shadow: inset 0 0 0 2px #fafafa; }
+  .swatch[data-t="ocean"] { background: #3b82f6; }
+  .swatch[data-t="purple"] { background: #9333ea; }
+  .swatch[data-t="emerald"] { background: #10b981; }
+  .swatch[data-t="sunset"] { background: #f97316; }
+  .swatch[data-t="light"] { background: #e2e8f0; box-shadow: inset 0 0 0 1px #94a3b8; }
+
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; background: var(--bg); }
+  .page { display: none; padding: 28px; max-width: 960px; width: 100%; margin: 0 auto; }
+  .page.active { display: flex; flex-direction: column; gap: 18px; }
+
+  .header h1 { font-size: 1.55rem; font-weight: 700; line-height: 1.25; }
+  .header p { font-size: 0.88rem; color: var(--muted); margin-top: 4px; }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 6px); padding: 22px; display: flex; flex-direction: column; gap: 14px;
+    backdrop-filter: var(--panel-bf); -webkit-backdrop-filter: var(--panel-bf);
+  }
+  .panel h3 { font-size: 1rem; font-weight: 700; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .row-nowrap { display: flex; gap: 10px; flex-wrap: nowrap; align-items: center; }
+  .row-nowrap input[type="text"] { flex: 1; min-width: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  label.fld { display: block; font-size: 0.78rem; color: var(--muted); font-weight: 600; margin-bottom: 6px; }
+  input[type="text"], select {
+    width: 100%; padding: 12px 14px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--input); color: var(--text);
+    font-size: 0.94rem; outline: none;
+  }
+  input[type="text"]:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+  .btn {
+    padding: 11px 18px; border-radius: var(--radius); border: 1px solid var(--border);
+    background: var(--input); color: var(--text); font-size: 0.9rem; font-weight: 600; cursor: pointer;
+    backdrop-filter: var(--btn-bf); -webkit-backdrop-filter: var(--btn-bf);
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    white-space: nowrap; flex-shrink: 0;
+  }
+  .btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .btn:active { transform: scale(0.985); }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .seg { display: inline-flex; background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 4px; gap: 4px; flex-shrink: 0; }
+  .seg button { padding: 8px 16px; border: none; border-radius: 7px; background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; transition: 0.15s; white-space: nowrap; }
+  .seg button.active { background: var(--accent); color: var(--accent-fg); }
+
+  .progress-box {
+    padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--input);
+  }
+  .progress-head { display: flex; justify-content: space-between; font-size: 0.82rem; margin-bottom: 8px; }
+  .progress-track { width: 100%; height: 10px; border-radius: 999px; background: rgba(148,163,184,0.2); overflow: hidden; }
+  .progress-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width 0.2s ease; }
+  .progress-meta { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); margin-top: 6px; }
+
+  .notes-box {
+    background: var(--input); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px; font-size: 0.84rem; color: var(--text); white-space: pre-wrap; line-height: 1.5;
+  }
+
+  .status { font-size: 0.86rem; color: var(--muted); white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+  .status.ok { color: var(--ok); }
+  .status.err { color: var(--err); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="logo">
+      <div class="logo-badge">B</div>
+      <div class="logo-text">
+        <b>Bazen De Video</b>
+        <span id="ver-label">Yerel Sürüm</span>
+      </div>
+    </div>
+
+    <button class="nav-btn active" data-tab="local" onclick="openTab('local')">Yerel İndirici</button>
+    <button class="nav-btn" data-tab="settings" onclick="openTab('settings')">
+      <span>Ayarlar &amp; Kurulum</span>
+      <span id="upd-badge" class="badge hidden">YENİ</span>
+    </button>
+    <button class="nav-btn" data-tab="ext" onclick="openTab('ext')">Tarayıcı Eklentisi</button>
+
+    <div class="side-footer">
+      <span class="side-label">Tema</span>
+      <div class="themes">
+        <button class="swatch active" data-t="mono" onclick="applyTheme('mono')" aria-label="Siyah Beyaz"></button>
+        <button class="swatch" data-t="ocean" onclick="applyTheme('ocean')" aria-label="Okyanus"></button>
+        <button class="swatch" data-t="purple" onclick="applyTheme('purple')" aria-label="Mor"></button>
+        <button class="swatch" data-t="emerald" onclick="applyTheme('emerald')" aria-label="Zümrüt"></button>
+        <button class="swatch" data-t="sunset" onclick="applyTheme('sunset')" aria-label="Gün Batımı"></button>
+        <button class="swatch" data-t="light" onclick="applyTheme('light')" aria-label="Aydınlık"></button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <section class="page active" id="tab-local">
+      <div class="header">
+        <h1>Yerel İndirici</h1>
+        <p>CMD açmadan, canlı ilerleme çubuğuyla doğrudan İndirilenler klasörüne indirir.</p>
+      </div>
+
+      <div class="panel">
+        <div class="row-nowrap">
+          <input type="text" id="url" placeholder="YouTube, TikTok, Instagram, X, Reddit linkini yapıştır..." />
+          <button class="btn" onclick="pasteUrl()">Yapıştır</button>
+        </div>
+
+        <div class="row" style="justify-content: space-between;">
+          <div class="seg">
+            <button id="m-video" class="active" onclick="setMode('video')">Video (MP4)</button>
+            <button id="m-audio" onclick="setMode('audio')">Ses (MP3)</button>
+            <button id="m-gif" onclick="setMode('gif')">GIF</button>
+          </div>
+          <button class="btn" onclick="openDownloads()">İndirilenler Klasörü</button>
+        </div>
+
+        <div id="video-opts" class="grid">
+          <div>
+            <label class="fld">Çözünürlük</label>
+            <select id="quality">
+              <option value="best">En İyi (Orijinal / 2K-4K)</option>
+              <option value="2160">4K (2160p)</option>
+              <option value="1440">2K (1440p)</option>
+              <option value="1080" selected>Full HD (1080p • H.264 Önerilen)</option>
+              <option value="720">HD (720p)</option>
+              <option value="480">480p</option>
+              <option value="360">360p</option>
+            </select>
+          </div>
+          <div>
+            <label class="fld">FPS Limiti</label>
+            <select id="fps">
+              <option value="best">En Yüksek</option>
+              <option value="60">60 FPS</option>
+              <option value="30">30 FPS</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="audio-opts" class="hidden">
+          <label class="fld">Ses Kalitesi (Bitrate)</label>
+          <select id="bitrate">
+            <option value="320K" selected>320 kbps (En Yüksek)</option>
+            <option value="192K">192 kbps (Dengeli)</option>
+            <option value="128K">128 kbps (Küçük Boyut)</option>
+          </select>
+        </div>
+
+        <div id="gif-opts" class="hidden">
+          <label class="fld">GIF Boyutu</label>
+          <select id="gif-quality">
+            <option value="best" selected>Orijinal (max 720p)</option>
+            <option value="720">720p</option>
+            <option value="480">480p (Küçük Dosya)</option>
+          </select>
+        </div>
+
+        <button id="dl-btn" class="btn btn-primary" onclick="downloadLocal()">Bilgisayara İndir</button>
+
+        <div id="dl-prog" class="progress-box hidden">
+          <div class="progress-head">
+            <span id="dl-stage">Başlatılıyor...</span>
+            <span id="dl-pct">0%</span>
+          </div>
+          <div class="progress-track"><div id="dl-fill" class="progress-fill"></div></div>
+          <div class="progress-meta">
+            <span id="dl-speed">Hız: -</span>
+            <span id="dl-eta">Kalan: -</span>
+          </div>
+        </div>
+
+        <div id="local-status" class="status"></div>
+      </div>
+    </section>
+
+    <section class="page" id="tab-settings">
+      <div class="header">
+        <h1>Ayarlar &amp; Kurulum</h1>
+        <p>Uygulama güncellemeleri, release notları ve yerel araç kurulumları.</p>
+      </div>
+
+      <div class="panel">
+        <h3>Görünüm &amp; Özelleştirme</h3>
+        <div class="grid">
+          <div>
+            <label class="fld">Buton Blur: <span id="cfg-bblur-v">0px</span></label>
+            <input type="range" id="cfg-bblur" min="0" max="16" value="0" style="width:100%;accent-color:var(--accent);" />
+          </div>
+          <div>
+            <label class="fld">Panel Blur: <span id="cfg-pblur-v">0px</span></label>
+            <input type="range" id="cfg-pblur" min="0" max="20" value="0" style="width:100%;accent-color:var(--accent);" />
+          </div>
+          <div>
+            <label class="fld">Köşe Yuvarlaklığı: <span id="cfg-rad-v">10px</span></label>
+            <input type="range" id="cfg-rad" min="4" max="18" value="10" style="width:100%;accent-color:var(--accent);" />
+          </div>
+          <div>
+            <label class="fld">Özel Vurgu Rengi</label>
+            <div class="row">
+              <input type="color" id="cfg-accent" value="#ffffff" style="height:36px;width:54px;border:1px solid var(--border);border-radius:8px;background:transparent;cursor:pointer;" />
+              <button class="btn" onclick="resetUiCfg()">Varsayılana Sıfırla</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Uygulama Güncellemesi</h3>
+        <div id="upd-status" class="status">Henüz kontrol edilmedi.</div>
+        <div id="upd-notes" class="notes-box hidden"></div>
+        <div id="upd-prog" class="progress-box hidden">
+          <div class="progress-head">
+            <span id="upd-stage">İndiriliyor...</span>
+            <span id="upd-pct">0%</span>
+          </div>
+          <div class="progress-track"><div id="upd-fill" class="progress-fill"></div></div>
+        </div>
+        <div class="row">
+          <button class="btn" id="check-upd-btn" onclick="checkUpdate(true)">Güncellemeleri Kontrol Et</button>
+          <button class="btn btn-primary hidden" id="do-upd-btn" onclick="doUpdate()">Şimdi Güncelle</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Yerel Motor (yt-dlp + ffmpeg)</h3>
+        <div id="tool-status" class="status">Kontrol ediliyor...</div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="opt-deno" style="width:auto;" />
+          <span>Opsiyonel <b>deno.exe</b> de kur (~100 MB ek boyut; sadece bazı YouTube JS kısıtlarında gerekir)</span>
+        </label>
+        <div id="inst-prog" class="progress-box hidden">
+          <div class="progress-head">
+            <span id="inst-stage">Hazırlanıyor...</span>
+            <span id="inst-pct">0%</span>
+          </div>
+          <div class="progress-track"><div id="inst-fill" class="progress-fill"></div></div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" id="install-btn" onclick="installYtdlp()">Eksik Araçları İndir / Kur</button>
+          <button class="btn" id="update-btn" onclick="updateYtdlp()">yt-dlp Güncelle</button>
+          <button class="btn" onclick="refreshTools()">Durumu Yenile</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Log Kayıtları</h3>
+        <div id="log-box" class="notes-box" style="max-height:180px;overflow-y:auto;font-family:Consolas,monospace;font-size:0.76rem;">Yükleniyor...</div>
+        <div class="row">
+          <button class="btn" onclick="refreshLogs()">Yenile</button>
+          <button class="btn" onclick="openLogFile()">Dosyayı Aç</button>
+          <button class="btn" onclick="clearLogs()">Temizle</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="tab-ext">
+      <div class="header">
+        <h1>Tarayıcı Eklentisi</h1>
+        <p>YouTube, TikTok, Instagram, X, Reddit ve tüm HTML5 video sitelerinde (18+ dahil) videoların sağ üst köşesinde "İndir" butonu gösterir.</p>
+      </div>
+      <div class="panel">
+        <p class="status"><b>Not:</b> Chrome ve Edge güvenlik kuralları gereği masaüstü uygulamalarının eklentiyi sessizce otomatik yüklemesine izin vermez. Bu yüzden butona basınca eklenti doğrudan <b>İndirilenler\BazenDeVideo-Eklenti</b> klasörüne atılır, yolu panoya kopyalanır ve klasör açılır.</p>
+        <p class="status">Ardından <b>chrome://extensions</b> (veya <b>edge://extensions</b>) → <b>Geliştirici Modu</b> → <b>Paketlenmemiş öğe yükle</b> ile o klasörü seç (zaten yüklüyse Yenile ikonuna bas).</p>
+        <div class="row">
+          <button class="btn btn-primary" onclick="setupExt()">Eklentiyi İndirilenler'e Kaydet ve Aç</button>
+        </div>
+        <div id="ext-status" class="status"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+async function callTauri(cmd, args = {}) {
+  const fn = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+  if (!fn) throw new Error('Tauri invoke API erişilemiyor.');
+  return fn(cmd, args);
+}
+
+let mode = 'video';
+let pendingUpdateUrl = null;
+
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('progress', (ev) => {
+    const p = ev.payload || {};
+    const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+    if (p.kind === 'download') {
+      document.getElementById('dl-prog').classList.remove('hidden');
+      document.getElementById('dl-stage').textContent = p.stage || 'İşleniyor...';
+      document.getElementById('dl-pct').textContent = `${pct.toFixed(1)}%`;
+      document.getElementById('dl-fill').style.width = `${pct}%`;
+      document.getElementById('dl-speed').textContent = `Hız: ${p.speed || '-'}`;
+      document.getElementById('dl-eta').textContent = `Kalan: ${p.eta || '-'}`;
+    } else if (p.kind === 'install') {
+      document.getElementById('inst-prog').classList.remove('hidden');
+      document.getElementById('inst-stage').textContent = p.stage || 'Hazırlanıyor...';
+      document.getElementById('inst-pct').textContent = `${pct.toFixed(0)}%`;
+      document.getElementById('inst-fill').style.width = `${pct}%`;
+    } else if (p.kind === 'update') {
+      document.getElementById('upd-prog').classList.remove('hidden');
+      document.getElementById('upd-stage').textContent = p.stage || 'İndiriliyor...';
+      document.getElementById('upd-pct').textContent = `${pct.toFixed(0)}%`;
+      document.getElementById('upd-fill').style.width = `${pct}%`;
+    }
+  });
+}
+
+(async () => {
+  applyTheme(localStorage.getItem('desk_theme_v2') || 'mono');
+  try {
+    const v = await callTauri('get_app_version');
+    document.getElementById('ver-label').textContent = `v${v}`;
+  } catch {}
+  refreshTools();
+  checkUpdate(false);
+})();
+
+function applyTheme(t) {
+  document.documentElement.setAttribute('data-theme', t);
+  localStorage.setItem('desk_theme_v2', t);
+  document.querySelectorAll('.swatch').forEach(b => b.classList.toggle('active', b.dataset.t === t));
+}
+
+function openTab(id) {
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById('tab-' + id).classList.add('active');
+  if (id === 'settings') { refreshTools(); refreshLogs(); }
+}
+
+function setMode(m) {
+  mode = m;
+  document.getElementById('m-video').classList.toggle('active', m === 'video');
+  document.getElementById('m-audio').classList.toggle('active', m === 'audio');
+  document.getElementById('m-gif').classList.toggle('active', m === 'gif');
+  document.getElementById('video-opts').classList.toggle('hidden', m !== 'video');
+  document.getElementById('audio-opts').classList.toggle('hidden', m !== 'audio');
+  document.getElementById('gif-opts').classList.toggle('hidden', m !== 'gif');
+}
+
+const defaultUiCfg = { bblur: 0, pblur: 0, rad: 10, accent: '' };
+function hexLum(hex) {
+  const c = (hex || '').replace('#', '');
+  if (c.length !== 6) return 0;
+  return 0.2126 * parseInt(c.slice(0,2),16) + 0.7152 * parseInt(c.slice(2,4),16) + 0.0722 * parseInt(c.slice(4,6),16);
+}
+function loadUiCfg() {
+  let cfg = { ...defaultUiCfg };
+  try { cfg = { ...cfg, ...JSON.parse(localStorage.getItem('desk_ui_cfg_v2') || '{}') }; } catch {}
+  return cfg;
+}
+function applyUiCfg(cfg) {
+  const r = document.documentElement.style;
+  r.setProperty('--btn-bf', cfg.bblur > 0 ? `blur(${cfg.bblur}px)` : 'none');
+  r.setProperty('--panel-bf', cfg.pblur > 0 ? `blur(${cfg.pblur}px)` : 'none');
+  r.setProperty('--radius', `${cfg.rad}px`);
+  if (cfg.accent) {
+    r.setProperty('--accent', cfg.accent);
+    r.setProperty('--accent-hover', cfg.accent);
+    r.setProperty('--accent-fg', hexLum(cfg.accent) > 155 ? '#09090b' : '#ffffff');
+  } else {
+    r.removeProperty('--accent');
+    r.removeProperty('--accent-hover');
+    r.removeProperty('--accent-fg');
+  }
+  const bb = document.getElementById('cfg-bblur');
+  const pb = document.getElementById('cfg-pblur');
+  const rd = document.getElementById('cfg-rad');
+  const ac = document.getElementById('cfg-accent');
+  if (bb) { bb.value = cfg.bblur; document.getElementById('cfg-bblur-v').textContent = `${cfg.bblur}px`; }
+  if (pb) { pb.value = cfg.pblur; document.getElementById('cfg-pblur-v').textContent = `${cfg.pblur}px`; }
+  if (rd) { rd.value = cfg.rad; document.getElementById('cfg-rad-v').textContent = `${cfg.rad}px`; }
+  if (ac && cfg.accent) ac.value = cfg.accent;
+}
+function saveUiCfg(cfg) {
+  localStorage.setItem('desk_ui_cfg_v2', JSON.stringify(cfg));
+  applyUiCfg(cfg);
+}
+function resetUiCfg() {
+  saveUiCfg({ ...defaultUiCfg });
+}
+(() => {
+  const cfg = loadUiCfg();
+  applyUiCfg(cfg);
+  document.getElementById('cfg-bblur')?.addEventListener('input', (e) => { const c = loadUiCfg(); c.bblur = Number(e.target.value); saveUiCfg(c); });
+  document.getElementById('cfg-pblur')?.addEventListener('input', (e) => { const c = loadUiCfg(); c.pblur = Number(e.target.value); saveUiCfg(c); });
+  document.getElementById('cfg-rad')?.addEventListener('input', (e) => { const c = loadUiCfg(); c.rad = Number(e.target.value); saveUiCfg(c); });
+  document.getElementById('cfg-accent')?.addEventListener('input', (e) => { const c = loadUiCfg(); c.accent = e.target.value; saveUiCfg(c); });
+})();
+
+async function pasteUrl() {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t) document.getElementById('url').value = t.trim();
+  } catch {
+    document.getElementById('url').focus();
+  }
+}
+
+async function checkUpdate(manual) {
+  const st = document.getElementById('upd-status');
+  const notes = document.getElementById('upd-notes');
+  const doBtn = document.getElementById('do-upd-btn');
+  const badge = document.getElementById('upd-badge');
+  if (manual) { st.className = 'status'; st.textContent = 'Kontrol ediliyor...'; }
+  try {
+    const r = await callTauri('check_for_update');
+    if (r.has_update) {
+      pendingUpdateUrl = r.download_url;
+      st.className = 'status ok';
+      st.textContent = `Yeni sürüm bulundu: v${r.latest} (Senin sürümün: v${r.current})`;
+      if (r.notes && r.notes.trim()) {
+        notes.textContent = r.notes;
+        notes.classList.remove('hidden');
+      }
+      doBtn.classList.remove('hidden');
+      badge.classList.remove('hidden');
+    } else {
+      pendingUpdateUrl = null;
+      doBtn.classList.add('hidden');
+      badge.classList.add('hidden');
+      st.className = 'status ok';
+      st.textContent = `Uygulama güncel (v${r.current}).`;
+      if (r.notes && r.notes.trim()) {
+        notes.textContent = `Sürüm Notları (v${r.latest}):\n${r.notes}`;
+        notes.classList.remove('hidden');
+      }
+    }
+  } catch (e) {
+    if (manual) {
+      st.className = 'status err';
+      st.textContent = String(e);
+    }
+  }
+}
+
+async function doUpdate() {
+  if (!pendingUpdateUrl) return;
+  const btn = document.getElementById('do-upd-btn');
+  btn.disabled = true;
+  try {
+    await callTauri('install_update', { downloadUrl: pendingUpdateUrl });
+  } catch (e) {
+    document.getElementById('upd-status').className = 'status err';
+    document.getElementById('upd-status').textContent = String(e);
+    btn.disabled = false;
+  }
+}
+
+async function downloadLocal() {
+  const btn = document.getElementById('dl-btn');
+  const st = document.getElementById('local-status');
+  btn.disabled = true;
+  btn.textContent = 'İndiriliyor...';
+  st.className = 'status';
+  st.textContent = '';
+  document.getElementById('dl-prog').classList.remove('hidden');
+  try {
+    const q = mode === 'gif'
+      ? document.getElementById('gif-quality').value
+      : document.getElementById('quality').value;
+    const msg = await callTauri('download_local', {
+      url: document.getElementById('url').value,
+      format: mode,
+      quality: q,
+      fps: document.getElementById('fps').value,
+      bitrate: document.getElementById('bitrate').value
+    });
+    st.className = 'status ok';
+    st.textContent = msg;
+  } catch (e) {
+    st.className = 'status err';
+    st.textContent = String(e);
+  }
+  btn.disabled = false;
+  btn.textContent = 'Bilgisayara İndir';
+}
+
+async function refreshTools() {
+  const st = document.getElementById('tool-status');
+  try {
+    const res = await callTauri('check_local_tools');
+    st.textContent = res;
+    st.className = res.startsWith('Hazır') ? 'status ok' : 'status';
+  } catch (e) {
+    st.textContent = 'Kontrol hatası: ' + e;
+    st.className = 'status err';
+  }
+}
+
+async function installYtdlp() {
+  const btn = document.getElementById('install-btn');
+  const st = document.getElementById('tool-status');
+  const includeDeno = Boolean(document.getElementById('opt-deno')?.checked);
+  btn.disabled = true;
+  st.className = 'status';
+  st.textContent = 'Arka planda indiriliyor (CMD açılmaz)...';
+  try {
+    const msg = await callTauri('install_local_ytdlp', { includeDeno });
+    st.className = 'status ok';
+    st.textContent = msg;
+  } catch (e) {
+    st.className = 'status err';
+    st.textContent = String(e);
+  }
+  btn.disabled = false;
+}
+
+async function updateYtdlp() {
+  const btn = document.getElementById('update-btn');
+  const st = document.getElementById('tool-status');
+  btn.disabled = true;
+  st.className = 'status';
+  st.textContent = 'yt-dlp güncelleniyor...';
+  try {
+    const msg = await callTauri('update_local_ytdlp');
+    st.className = 'status ok';
+    st.textContent = msg;
+    refreshTools();
+  } catch (e) {
+    st.className = 'status err';
+    st.textContent = String(e);
+  }
+  btn.disabled = false;
+}
+
+async function refreshLogs() {
+  const box = document.getElementById('log-box');
+  if (!box) return;
+  try {
+    box.textContent = await callTauri('get_logs');
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    box.textContent = String(e);
+  }
+}
+
+async function openLogFile() {
+  try { await callTauri('open_log_file'); } catch (e) { alert(String(e)); }
+}
+
+async function clearLogs() {
+  try {
+    await callTauri('clear_logs');
+    refreshLogs();
+  } catch (e) { alert(String(e)); }
+}
+
+async function openDownloads() {
+  try { await callTauri('open_downloads'); } catch (e) { alert(String(e)); }
+}
+
+async function setupExt() {
+  const st = document.getElementById('ext-status');
+  try {
+    st.className = 'status ok';
+    st.textContent = await callTauri('prepare_extension');
+  } catch (e) {
+    st.className = 'status err';
+    st.textContent = String(e);
+  }
+}
+</script>
+</body>
+</html>

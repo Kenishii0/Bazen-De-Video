@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Bazen De Video",
+  "version": "1.4.4",
+  "description": "YouTube, TikTok, Instagram, X, Reddit, Pornhub, Rule34 ve tüm video sitelerinde temaya uyumlu İndir butonu ve animasyonlu ilerleme çubuğu.",
+  "icons": {
+    "32": "icon32.png",
+    "128": "icon128.png"
+  },
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": [
+    "http://127.0.0.1:45820/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Bazen De Video",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icon32.png",
+      "128": "icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "exclude_matches": [
+        "*://127.0.0.1/*",
+        "*://localhost/*"
+      ],
+      "css": ["content.css"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<title>Bazen De Video</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body {
+    width: 340px;
+    background: #0a0a0b;
+    color: #f4f4f5;
+    padding: 15px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 11px; margin-bottom: 11px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .logo {
+    width: 26px; height: 26px; border-radius: 8px;
+    background: #ffffff; color: #09090b;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 13px;
+  }
+  .title { font-size: 14px; font-weight: 700; color: #fafafa; }
+  .pill {
+    font-size: 10.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+    background: #18181b; color: #a1a1aa; border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .pill.on { background: rgba(255, 255, 255, 0.1); color: #ffffff; border-color: rgba(255, 255, 255, 0.22); }
+  .pill.on::before { content: "● "; color: #4ade80; font-size: 9px; }
+  .pill.off { background: rgba(239, 68, 68, 0.12); color: #fca5a5; border-color: rgba(239, 68, 68, 0.28); }
+
+  label { display: block; font-size: 11px; color: #a1a1aa; margin-bottom: 5px; font-weight: 600; }
+  input[type="text"], select {
+    width: 100%; padding: 9px 11px; border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    background: #141416; color: #fafafa; font-size: 12px;
+    margin-bottom: 10px; outline: none;
+  }
+  input[type="text"]:focus, select:focus { border-color: rgba(255, 255, 255, 0.45); background: #18181b; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+  .btn {
+    width: 100%; padding: 10px; border-radius: 9px;
+    border: 1px solid #ffffff;
+    font-size: 12.5px; font-weight: 700;
+    background: #ffffff; color: #09090b;
+    cursor: pointer; margin-bottom: 6px;
+    transition: background 0.15s ease, transform 0.1s ease;
+  }
+  .btn:hover { background: #e4e4e7; border-color: #e4e4e7; }
+  .btn:active { transform: scale(0.985); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .prog {
+    margin-top: 8px; background: #141416;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 9px; padding: 9px 10px; display: none;
+  }
+  .prog-head { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 6px; color: #e4e4e7; }
+  .track { width: 100%; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+  .fill { height: 100%; width: 0%; background: #ffffff; border-radius: 999px; transition: width 0.22s ease; }
+  .prog-meta { display: flex; justify-content: space-between; font-size: 10.5px; color: #a1a1aa; margin-top: 6px; }
+
+  .msg { margin-top: 7px; font-size: 11.5px; color: #a1a1aa; line-height: 1.4; min-height: 14px; }
+  .msg.ok { color: #86efac; }
+  .msg.err { color: #fca5a5; }
+
+  details.cfg {
+    margin-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding-top: 9px;
+  }
+  details.cfg summary {
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #d4d4d8;
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  details.cfg summary::after { content: "▾"; opacity: 0.7; }
+  details.cfg[open] summary::after { content: "▴"; }
+  .cfg-body { margin-top: 10px; display: flex; flex-direction: column; gap: 9px; }
+  .cfg-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; color: #a1a1aa; }
+  .cfg-row input[type="range"] { flex: 1; accent-color: #ffffff; cursor: pointer; }
+  .cfg-row input[type="color"] { width: 34px; height: 22px; border: 1px solid rgba(255,255,255,0.2); border-radius: 5px; background: transparent; cursor: pointer; padding: 0; }
+  .chips { display: flex; gap: 5px; align-items: center; }
+  .chip {
+    width: 18px; height: 18px; border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.28); cursor: pointer; padding: 0;
+  }
+  .mini-btn {
+    padding: 5px 10px; font-size: 11px; border-radius: 7px;
+    background: #18181b; border: 1px solid rgba(255,255,255,0.14);
+    color: #e4e4e7; cursor: pointer;
+  }
+  .mini-btn:hover { background: #27272a; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand">
+      <div class="logo">B</div>
+      <span class="title">Bazen De Video</span>
+    </div>
+    <span id="conn-pill" class="pill">Kontrol...</span>
+  </div>
+
+  <label for="url">Video / GIF Linki</label>
+  <input id="url" type="text" placeholder="https://..." />
+
+  <div class="row">
+    <div>
+      <label for="format">Format</label>
+      <select id="format">
+        <option value="video" selected>Video (MP4)</option>
+        <option value="audio">Ses (MP3)</option>
+        <option value="gif">GIF</option>
+      </select>
+    </div>
+    <div>
+      <label for="quality">Kalite / Bitrate</label>
+      <select id="quality">
+        <option value="best">En İyi</option>
+        <option value="2160">4K (2160p)</option>
+        <option value="1080" selected>1080p (Önerilen)</option>
+        <option value="720">720p</option>
+        <option value="480">480p</option>
+      </select>
+    </div>
+  </div>
+
+  <button id="dl-btn" class="btn">Bilgisayara İndir</button>
+
+  <div id="prog" class="prog">
+    <div class="prog-head">
+      <span id="p-stage">İndiriliyor...</span>
+      <span id="p-pct">0%</span>
+    </div>
+    <div class="track"><div id="p-fill" class="fill"></div></div>
+    <div class="prog-meta">
+      <span id="p-speed">Hız: -</span>
+      <span id="p-eta">Kalan: -</span>
+    </div>
+  </div>
+
+  <div id="msg" class="msg"></div>
+
+  <details class="cfg">
+    <summary>Görünüm &amp; Blur Ayarları</summary>
+    <div class="cfg-body">
+      <div class="cfg-row">
+        <span>Blur</span>
+        <input id="c-blur" type="range" min="0" max="20" value="10" />
+        <span id="c-blur-v" style="width:32px;text-align:right;">10px</span>
+      </div>
+      <div class="cfg-row">
+        <span>Opaklık</span>
+        <input id="c-op" type="range" min="40" max="100" value="86" />
+        <span id="c-op-v" style="width:32px;text-align:right;">86%</span>
+      </div>
+      <div class="cfg-row">
+        <span>Renk</span>
+        <div class="chips">
+          <button class="chip" data-bg="" title="Siteye Uyumlu" style="background:linear-gradient(135deg,#272727 50%,#e4e4e7 50%);"></button>
+          <button class="chip" data-bg="#09090b" title="Siyah" style="background:#09090b;"></button>
+          <button class="chip" data-bg="#ffffff" title="Beyaz" style="background:#ffffff;"></button>
+          <button class="chip" data-bg="#7c3aed" title="Mor" style="background:#7c3aed;"></button>
+          <button class="chip" data-bg="#ea580c" title="Turuncu" style="background:#ea580c;"></button>
+          <input id="c-bg" type="color" value="#272727" />
+        </div>
+      </div>
+      <div class="cfg-row">
+        <span>Yazı</span>
+        <select id="c-fg" style="width:auto;margin:0;padding:4px 8px;font-size:11px;">
+          <option value="auto">Otomatik</option>
+          <option value="white">Beyaz</option>
+          <option value="black">Siyah</option>
+        </select>
+        <button id="c-reset" class="mini-btn">Sıfırla</button>
+      </div>
+    </div>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>

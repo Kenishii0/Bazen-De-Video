@@ -1,0 +1,5 @@
+target/
+_yedek/
+resources/bin/*.exe
+resources/bin/*.zip
+*.log
