@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.9";
+const CURRENT_VERSION: &str = "1.12.10";
 const GITHUB_REPO: &str = "Kenishii0/Bazen-De-Video";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 

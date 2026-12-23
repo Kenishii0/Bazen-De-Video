@@ -58,7 +58,7 @@
     .bdv-btn.bdv-working .bdv-pct { display: inline; }
     .bdv-btn.bdv-working .bdv-content { justify-content: space-between; }
     svg { width: 14px; height: 14px; flex-shrink: 0; }
-    .bdv-overlay { position: absolute; margin: 0; z-index: 50; }
+    .bdv-overlay { position: absolute; margin: 0; z-index: 99999; }
     .bdv-overlay.bdv-pos-tl { top: 10px; left: 10px; }
     .bdv-overlay.bdv-pos-tr { top: 10px; right: 10px; }
     .bdv-overlay.bdv-pos-bl { bottom: 10px; left: 10px; }
@@ -99,11 +99,12 @@
 
   const videoOverlays = new Map();
   const redditInjected = new Map();
+  const igFeedIcons = new Map();
 
   function getSiteKey() {
     const h = location.hostname.toLowerCase();
     if (h.includes("youtube.com")) return "youtube";
-    if (h.includes("instagram.com")) return /^\/reels?\//.test(location.pathname) ? "instagram_reels" : "instagram";
+    if (h.includes("instagram.com")) return /^\/reels?(\/|$)/.test(location.pathname) ? "instagram_reels" : "instagram";
     if (h.includes("x.com") || h.includes("twitter.com")) return "x";
     if (h.includes("reddit.com")) return "reddit";
     if (h.includes("rule34")) return "rule34";
@@ -124,7 +125,6 @@
     shadowRoot.appendChild(st);
   }
 
-  /* Shadow DOM dahil hızlı element arama */
   function queryAllDeep(root, selector, out = [], seen = new Set()) {
     if (!root || seen.has(root)) return out;
     seen.add(root);
@@ -144,6 +144,30 @@
     return out;
   }
 
+  function findLowestCommonAncestor(a, b) {
+    if (!a || !b) return null;
+    const ancestors = new Set();
+    let cur = a;
+    while (cur) {
+      ancestors.add(cur);
+      cur = cur.parentElement;
+    }
+    cur = b;
+    while (cur) {
+      if (ancestors.has(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function getIconLabel(el) {
+    if (!el) return "";
+    const aria = el.getAttribute?.("aria-label") || "";
+    if (aria.trim()) return aria.trim();
+    const title = el.querySelector?.("title")?.textContent || "";
+    return title.trim();
+  }
+
   function hexToLuminance(hex) {
     const clean = (hex || "").replace("#", "");
     if (clean.length !== 6) return 0;
@@ -154,8 +178,8 @@
   }
 
   function applyCustomStyle(wrap) {
-    // Instagram ikon-butonlarında kullanıcı arkaplan rengini zorlama ki siteyle birebir uyumlu kalsın
-    if (wrap.classList.contains("bdv-ig-icon")) return;
+    // Instagram sade ikon ve YouTube Shorts yuvarlak butonları sitenin doğal görünümünü korusun
+    if (wrap.classList.contains("bdv-ig-icon") || wrap.classList.contains("bdv-yt-short")) return;
     wrap.style.setProperty("--bdv-blur", `${Number(uiCfg.blur ?? 10)}px`);
     wrap.style.setProperty("--bdv-opacity", String(Math.max(0.35, Math.min(1, Number(uiCfg.opacity ?? 90) / 100))));
     if (uiCfg.bg) {
@@ -175,11 +199,21 @@
     redditInjected.forEach((wrap) => applyCustomStyle(wrap));
   }
 
+  function clearAllOverlays() {
+    for (const [el, wrap] of videoOverlays.entries()) {
+      wrap.remove();
+      videoOverlays.delete(el);
+    }
+    document.querySelectorAll(".bdv-overlay").forEach((el) => el.remove());
+  }
+
   function clearInjectedNonYt() {
-    document.querySelectorAll("[data-bdv-injected]:not(.bdv-yt-main)").forEach((el) => el.remove());
+    document.querySelectorAll("[data-bdv-injected]:not(.bdv-yt-main):not(.bdv-yt-short)").forEach((el) => el.remove());
     document.querySelectorAll(".bdv-rule34-bar").forEach((el) => el.remove());
     redditInjected.forEach((wrap) => wrap.remove());
     redditInjected.clear();
+    igFeedIcons.forEach((_info, wrap) => wrap.remove());
+    igFeedIcons.clear();
     videoOverlays.clear();
   }
 
@@ -268,7 +302,7 @@
     applyCustomStyle(wrap);
   }
 
-  /* --- 1. YouTube (mevcut çalışan davranış korundu) --- */
+  /* --- 1. YouTube Normal Watch (korundu) --- */
   function ensureYouTubeStyle() {
     if (!location.hostname.includes("youtube.com")) return;
     if (document.getElementById("bdv-yt-style")) return;
@@ -425,7 +459,6 @@
     sharedMenu.style.top = `${Math.round(top)}px`;
   }
 
-  /* Shadow DOM uyumlu dış tıklama kontrolü (composedPath) */
   document.addEventListener("click", (e) => {
     const path = e.composedPath ? e.composedPath() : [];
     const insideBdv = path.some(
@@ -477,13 +510,14 @@
     });
   }
 
-  function createButton(getUrl, { compact = false, overlay = false, isGif = false, ytMain = false, iconOnly = false, extraClass = "", posCorner = "tl" } = {}) {
+  function createButton(getUrl, { compact = false, overlay = false, isGif = false, ytMain = false, ytShort = false, iconOnly = false, extraClass = "", posCorner = "tl" } = {}) {
     const wrap = document.createElement("div");
     wrap.className =
       "bdv-wrap" +
       (compact ? " bdv-compact" : "") +
       (overlay ? ` bdv-overlay bdv-pos-${posCorner}` : "") +
       (ytMain ? " bdv-yt-main" : "") +
+      (ytShort ? " bdv-yt-short" : "") +
       (iconOnly ? " bdv-ig-icon" : "") +
       (extraClass ? ` ${extraClass}` : "");
     wrap.dataset.bdvInjected = "1";
@@ -509,10 +543,23 @@
     btn.appendChild(content);
     wrap.appendChild(btn);
 
+    let shortCap = null;
+    if (ytShort) {
+      shortCap = document.createElement("span");
+      shortCap.className = "bdv-short-cap";
+      shortCap.textContent = "İndir";
+      shortCap.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.click();
+      });
+      wrap.appendChild(shortCap);
+    }
+
     let pollTimer = null, resetTimer = null, busy = false, activeFormat = "video";
 
-    btn.addEventListener("mouseenter", () => { if (!busy && isGif && !iconOnly) lbl.textContent = "GIF İndir"; });
-    btn.addEventListener("mouseleave", () => { if (!busy && isGif && !iconOnly) lbl.textContent = "İndir"; });
+    btn.addEventListener("mouseenter", () => { if (!busy && isGif && !iconOnly && !ytShort) lbl.textContent = "GIF İndir"; });
+    btn.addEventListener("mouseleave", () => { if (!busy && isGif && !iconOnly && !ytShort) lbl.textContent = "İndir"; });
 
     function resetBtn() {
       clearInterval(pollTimer); clearTimeout(resetTimer);
@@ -520,6 +567,7 @@
       btn.classList.remove("bdv-working", "bdv-ok", "bdv-err");
       wrap.classList.remove("bdv-active");
       bar.style.width = "0%"; lbl.textContent = "İndir"; pctEl.textContent = "0%";
+      if (shortCap) shortCap.textContent = "İndir";
     }
 
     function setWorking(text, pct) {
@@ -528,13 +576,16 @@
       wrap.classList.add("bdv-active");
       const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
       bar.style.width = `${safePct}%`; lbl.textContent = text; pctEl.textContent = `${safePct.toFixed(0)}%`;
+      if (shortCap) shortCap.textContent = text === "Başlatılıyor" ? "Bekle" : text === "Birleştiriliyor" ? "Birleş." : text === "GIF yapılıyor" ? "GIF" : text === "MP3 yapılıyor" ? "MP3" : "İniyor";
     }
 
     function setFinished(ok, text) {
       clearInterval(pollTimer); busy = false;
       btn.classList.remove("bdv-working");
       btn.classList.toggle("bdv-ok", ok); btn.classList.toggle("bdv-err", !ok);
-      bar.style.width = ok ? "100%" : "0%"; lbl.textContent = iconOnly ? (ok ? "✓" : "!") : text;
+      bar.style.width = ok ? "100%" : "0%";
+      lbl.textContent = (iconOnly || ytShort) ? (ok ? "✓" : "!") : text;
+      if (shortCap) shortCap.textContent = ok ? "İndi" : "Hata";
       resetTimer = setTimeout(resetBtn, ok ? 3200 : 4000);
     }
 
@@ -637,7 +688,6 @@
       const host = location.hostname.toLowerCase();
       if (/\.gifv?(\?|$)|tweet_video|giphy|tenor/.test(src)) return true;
       if (host.includes("giphy.") || host.includes("tenor.")) return true;
-      // X'te yalnızca gerçek GIF rozeti varsa GIF say (normal kısa autoplay MP4'ler GIF değil!)
       if (host.includes("x.com") || host.includes("twitter.com")) {
         const photoBox = el.closest('[data-testid="tweetPhoto"]');
         if (photoBox && Array.from(photoBox.querySelectorAll("span")).some((s) => s.textContent?.trim() === "GIF")) {
@@ -671,7 +721,6 @@
   }
 
   function resolveRule34Url(media) {
-    // rule34 sıkıştırılmış sample yerine "Original image" bağlantısını öncelikle kullan
     const origLink = Array.from(document.querySelectorAll("a")).find(
       (a) => /^\s*original\s+image\s*$/i.test(a.textContent || "") && /^https?:\/\//i.test(a.href || "")
     );
@@ -679,10 +728,10 @@
     return directMediaSrc(media) || location.href;
   }
 
-  function resolveVideoUrl(video) {
+  function resolveVideoUrl(video, extraCard = null) {
     const host = location.hostname;
     if (host.includes("youtube.com")) {
-      if (location.pathname.startsWith("/shorts/") || location.pathname.startsWith("/watch")) return location.href;
+      if (location.pathname.startsWith("/shorts/") || location.pathname.startsWith("/watch")) return location.href.split("?")[0] + (location.pathname.startsWith("/watch") ? location.search : "");
       const card = video.closest("ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer");
       return card?.querySelector('a#thumbnail[href*="/watch"], a[href*="/shorts/"]')?.href || location.href;
     }
@@ -707,10 +756,10 @@
       return pl ? `https://www.reddit.com${pl}` : directMediaSrc(video) || location.href;
     }
     if (host.includes("instagram.com")) {
-      const article = video.closest("article");
-      const postLink = article?.querySelector('a[href*="/reel/"], a[href*="/p/"]')?.href;
+      const card = extraCard || video.closest("article");
+      const postLink = card?.querySelector('a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"]')?.href;
       if (postLink) return postLink.split("?")[0];
-      if (/\/(reel|reels|p)\//.test(location.pathname)) return location.href.split("?")[0];
+      if (/^\/(reel|reels|p)\/[^/]+/.test(location.pathname)) return location.href.split("?")[0];
       return directMediaSrc(video) || "";
     }
     if (host.includes("rule34")) return resolveRule34Url(video);
@@ -718,7 +767,7 @@
     return directMediaSrc(video) || location.href;
   }
 
-  /* --- 1. YouTube (değiştirilmedi) --- */
+  /* --- 1. YouTube Normal Watch (korundu) --- */
   function getYouTubeTargetBar() {
     const candidates = [
       document.querySelector("ytd-watch-metadata #actions-inner ytd-menu-renderer #top-level-buttons-computed"),
@@ -749,113 +798,267 @@
     bar.appendChild(createButton(() => location.href, { ytMain: true }));
   }
 
-  /* --- Instagram yardımcıları --- */
-  function findIgSaveControl(root) {
-    const svgs = Array.from(root.querySelectorAll("svg"));
-    const saveSvg = svgs.find((s) =>
-      /^(kaydet|save|bookmark|kaldır|kaydedilenlerden kaldır|remove)$/i.test((s.getAttribute("aria-label") || "").trim())
-    );
-    if (!saveSvg) return null;
-    return saveSvg.closest('div[role="button"], button') || saveSvg.parentElement;
+  /* --- 1b. YouTube Shorts (sağ dikey Beğen/Yorum/Paylaş sütunu) --- */
+  function getShortsActionContainer(reel) {
+    const candidates = [
+      reel.querySelector("reel-action-bar-view-model #button-bar"),
+      reel.querySelector("reel-action-bar-view-model"),
+      reel.querySelector("ytd-reel-player-overlay-renderer #actions"),
+      reel.querySelector("#actions"),
+    ];
+    return candidates.find((el) => el && el.offsetParent !== null) || candidates.find(Boolean) || null;
   }
 
-  function findIgShareControl(root) {
-    const svgs = Array.from(root.querySelectorAll("svg"));
-    const shareSvg = svgs.find((s) =>
-      /^(paylaş|share|gönderiyi paylaş|share post|direct|gönder)$/i.test((s.getAttribute("aria-label") || "").trim())
-    );
-    if (!shareSvg) return null;
-    return shareSvg.closest('div[role="button"], button') || shareSvg.parentElement;
-  }
-
-  /* Akışta Kaydet ikonunun üstüne binmek yerine yatay satıra, hemen soluna yerleşir (React node taşımaz) */
-  function findIgFeedRowSlot(saveBtn, scope) {
-    let slot = saveBtn;
-    let parent = slot.parentElement;
-    for (let i = 0; i < 6 && parent && parent !== scope; i++) {
-      const cs = getComputedStyle(parent);
-      const isRow = cs.display.includes("flex") && cs.flexDirection.startsWith("row");
-      const otherIcons = Array.from(parent.querySelectorAll("svg[aria-label]")).some((s) =>
-        /beğen|like|yorum|comment|paylaş|share|yeniden|repost/i.test(s.getAttribute("aria-label") || "")
-      );
-      if (isRow && (otherIcons || parent.getBoundingClientRect().width > 180)) {
-        return { row: parent, slot };
-      }
-      slot = parent;
-      parent = slot.parentElement;
+  function injectYouTubeShortsBar() {
+    const reels = Array.from(document.querySelectorAll("ytd-reel-video-renderer"));
+    if (reels.length === 0) {
+      const activeActions = document.querySelector("ytd-shorts reel-action-bar-view-model, ytd-shorts #actions");
+      if (!activeActions) return false;
+      if (activeActions.querySelector(".bdv-yt-short")) return true;
+      activeActions.appendChild(createButton(() => location.href.split("?")[0], { ytShort: true }));
+      return true;
     }
-    return { row: saveBtn.parentElement, slot: saveBtn };
-  }
 
-  /* --- 2. Instagram Akışı --- */
-  function injectInstagramFeedBar() {
     let injectedAny = false;
-    const scopes = Array.from(document.querySelectorAll("article"));
-    document.querySelectorAll('div[role="dialog"]').forEach((d) => {
-      if (d.querySelector('video, img[src*=".gif"]') && findIgSaveControl(d)) scopes.push(d);
-    });
-
-    scopes.forEach((scope) => {
-      if (scope.querySelector("[data-bdv-injected]")) { injectedAny = true; return; }
-      const media = scope.querySelector('video, img[src*=".gif"]');
-      if (!media) return;
-      const saveBtn = findIgSaveControl(scope);
-      if (!saveBtn) return;
-
-      const { row, slot } = findIgFeedRowSlot(saveBtn, scope);
-      if (!row || !slot) return;
-
-      const wrap = createButton(() => resolveVideoUrl(media), {
-        isGif: isGifMedia(media),
-        iconOnly: true,
-        extraClass: "bdv-ig-feed",
-      });
-
-      const rowCs = getComputedStyle(row);
-      const slotCs = getComputedStyle(slot);
-      if (rowCs.display.includes("flex") && rowCs.flexDirection.startsWith("row")) {
-        if ((parseFloat(slotCs.marginLeft) || 0) > 20) {
-          slot.style.setProperty("margin-left", "0px", "important");
-        }
-        wrap.style.marginLeft = "auto";
-        wrap.style.marginRight = "12px";
+    reels.forEach((reel) => {
+      const actions = getShortsActionContainer(reel);
+      if (!actions) return;
+      if (actions.querySelector(".bdv-yt-short")) {
+        injectedAny = true;
+        return;
       }
-      row.insertBefore(wrap, slot);
+
+      const getShortUrl = () => {
+        const link = reel.querySelector('a[href*="/shorts/"]')?.href;
+        if (link && /^https?:\/\//i.test(link)) return link.split("?")[0];
+        return location.href.split("?")[0];
+      };
+
+      const wrap = createButton(getShortUrl, { ytShort: true });
+
+      const shareBtn =
+        actions.querySelector("#share-button") ||
+        Array.from(actions.querySelectorAll("button[aria-label], [aria-label]")).find((el) =>
+          /^(paylaş|share|bu videoyu paylaş|share this video)$/i.test((el.getAttribute("aria-label") || "").trim())
+        );
+
+      if (shareBtn) {
+        let slot = shareBtn;
+        while (slot && slot.parentElement && slot.parentElement !== actions) {
+          slot = slot.parentElement;
+        }
+        if (slot && slot.parentElement === actions) {
+          actions.insertBefore(wrap, slot.nextSibling);
+          injectedAny = true;
+          return;
+        }
+      }
+
+      const menuBtn = actions.querySelector("#menu-button, ytd-menu-renderer");
+      if (menuBtn && menuBtn.parentElement === actions) {
+        actions.insertBefore(wrap, menuBtn);
+      } else {
+        actions.appendChild(wrap);
+      }
       injectedAny = true;
     });
     return injectedAny;
   }
 
-  /* --- 3. Instagram Reels (Paylaş ile Kaydet arası, sade ikon) --- */
+  /* --- Instagram yardımcıları (aria-label + <title> destekli) --- */
+  function findIgActionControls(root, pattern, { onlySvg = false } = {}) {
+    const out = [];
+    const seen = new Set();
+    const list = onlySvg
+      ? root.querySelectorAll("svg")
+      : root.querySelectorAll("svg, div[role='button'], button");
+    list.forEach((el) => {
+      const lbl = getIconLabel(el);
+      if (!lbl || !pattern.test(lbl)) return;
+      const ctrl = el.closest('div[role="button"], button') || el;
+      if (seen.has(ctrl)) return;
+      const r = (ctrl.querySelector?.("svg") || ctrl).getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return;
+      seen.add(ctrl);
+      out.push(ctrl);
+    });
+    return out;
+  }
+
+  function findIgSaveControls(root) {
+    let saves = findIgActionControls(root, /kaydet|save|bookmark|koleksiyon/i).filter((el) => {
+      const lbl = getIconLabel(el.querySelector?.("svg") || el);
+      return !/taslak|draft|ayar|setting|kaydedildi.*profil/i.test(lbl);
+    });
+    if (saves.length === 0) {
+      saves = findIgActionControls(root, /^(kaldır|remove|kaydedilenlerden kaldır)$/i, { onlySvg: true });
+    }
+    return saves;
+  }
+
+  function findIgShareControls(root) {
+    return findIgActionControls(root, /paylaş|share|gönderiyi paylaş|share post|direct|gönder/i);
+  }
+
+  function positionIgFeedIcon(wrap, row, saveBtn) {
+    const saveSvg = saveBtn.querySelector?.("svg") || saveBtn;
+    const rr = row.getBoundingClientRect();
+    const sr = saveSvg.getBoundingClientRect();
+    if (rr.width === 0 || sr.width === 0) return;
+    const gap = 14;
+    const rightPx = Math.max(0, rr.right - sr.left + gap);
+    const centerY = (sr.top + sr.height / 2) - rr.top;
+    wrap.style.position = "absolute";
+    wrap.style.right = `${Math.round(rightPx)}px`;
+    wrap.style.left = "auto";
+    wrap.style.top = `${Math.round(centerY)}px`;
+    wrap.style.bottom = "auto";
+    wrap.style.transform = "translateY(-50%)";
+    wrap.style.margin = "0";
+  }
+
+  function refreshIgFeedIcons() {
+    for (const [wrap, info] of igFeedIcons.entries()) {
+      if (!wrap.isConnected || !info.saveBtn.isConnected || !info.row.isConnected) {
+        wrap.remove();
+        igFeedIcons.delete(wrap);
+      } else {
+        positionIgFeedIcon(wrap, info.row, info.saveBtn);
+      }
+    }
+  }
+
+  /* --- 2. Instagram Akışı (Kaydet SVG'sinin hemen solunda, aynı satırda) --- */
+  function injectInstagramFeedBar() {
+    refreshIgFeedIcons();
+    let injectedAny = false;
+    const scopes = Array.from(document.querySelectorAll("article"));
+    document.querySelectorAll('div[role="dialog"]').forEach((d) => {
+      if (d.querySelector('video, img[src*=".gif"]') && findIgSaveControls(d).length > 0) scopes.push(d);
+    });
+    if (scopes.length === 0 && /^\/p\/[^/]+/.test(location.pathname)) {
+      const main = document.querySelector("main");
+      if (main) scopes.push(main);
+    }
+
+    scopes.forEach((scope) => {
+      if (scope.querySelector(".bdv-ig-feed")) { injectedAny = true; return; }
+      const media = scope.querySelector('video, img[src*=".gif"]');
+      if (!media) return;
+      const mr = media.getBoundingClientRect();
+
+      let saveBtns = findIgSaveControls(scope);
+      const belowSaves = saveBtns.filter((b) => b.getBoundingClientRect().top >= mr.bottom - 35);
+      const saveBtn = belowSaves[0] || saveBtns[0];
+      if (!saveBtn) return;
+
+      const sr = saveBtn.getBoundingClientRect();
+      const otherControls = findIgActionControls(scope, /beğen|like|yorum|comment|paylaş|share|yeniden|repost/i)
+        .filter((b) => Math.abs(b.getBoundingClientRect().top - sr.top) < 40 && b.getBoundingClientRect().left < sr.left);
+
+      const row = (otherControls[0] && findLowestCommonAncestor(otherControls[0], saveBtn)) || saveBtn.parentElement;
+      if (!row || row === document.body) return;
+
+      const rowCs = getComputedStyle(row);
+      if (rowCs.position === "static") row.style.position = "relative";
+      if (rowCs.overflow === "hidden") row.style.overflow = "visible";
+
+      const wrap = createButton(() => resolveVideoUrl(media, scope), {
+        isGif: isGifMedia(media),
+        iconOnly: true,
+        extraClass: "bdv-ig-feed",
+      });
+      row.appendChild(wrap);
+      igFeedIcons.set(wrap, { row, saveBtn });
+      positionIgFeedIcon(wrap, row, saveBtn);
+      injectedAny = true;
+    });
+    return injectedAny;
+  }
+
+  /* --- 3. Instagram Reels (Sağ dikey ikon sütunu: Paylaş ile Kaydet arasında) --- */
   function injectInstagramReelsBar() {
     const videos = Array.from(document.querySelectorAll("video"));
+    const allSaves = findIgSaveControls(document);
+    const allShares = findIgShareControls(document);
     let injectedAny = false;
-    videos.forEach((video) => {
-      // Her Reels kartının kendi sütun kapsayıcısını bul
-      let container = video.parentElement;
-      for (let i = 0; i < 10 && container && container !== document.body; i++) {
-        if (findIgSaveControl(container)) break;
-        container = container.parentElement;
-      }
-      if (!container || container === document.body) container = video.closest("main, section, article") || document.body;
-      if (container.querySelector(".bdv-ig-reel")) { injectedAny = true; return; }
 
-      const saveBtn = findIgSaveControl(container);
-      const shareBtn = findIgShareControl(container);
-      const wrap = createButton(() => resolveVideoUrl(video), {
+    videos.forEach((video) => {
+      const vr = video.getBoundingClientRect();
+      if (vr.width < 150 || vr.height < 180) return;
+
+      // Görünür video için sağ sütundaki Kaydet ikonunu koordinatla eşleştir (derinlik sınırı yok)
+      let saveBtn = allSaves.find((b) => {
+        const br = b.getBoundingClientRect();
+        return br.left >= vr.right - 80 && br.left <= vr.right + 180 && br.top >= vr.top - 60 && br.bottom <= vr.bottom + 100;
+      });
+      if (!saveBtn) {
+        saveBtn = allSaves.find((b) => {
+          const br = b.getBoundingClientRect();
+          return br.left >= vr.left + vr.width * 0.6 && br.left <= vr.right + 180 && br.top >= vr.top - 60 && br.bottom <= vr.bottom + 100;
+        });
+      }
+      if (!saveBtn) return;
+
+      const sr = saveBtn.getBoundingClientRect();
+      const shareBtn = allShares
+        .filter((b) => {
+          const br = b.getBoundingClientRect();
+          return Math.abs(br.left - sr.left) < 44 && br.top < sr.top && (sr.top - br.bottom) < 200;
+        })
+        .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+
+      let col = shareBtn ? findLowestCommonAncestor(shareBtn, saveBtn) : null;
+      if (!col || col === document.body) {
+        let cur = saveBtn.parentElement;
+        for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+          const cs = getComputedStyle(cur);
+          if (cs.display.includes("flex") && cs.flexDirection.startsWith("column") && cur.children.length >= 3) {
+            col = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (!col || col === document.body) return;
+
+      // Bu sütun zaten enjekte edilmişse video üzerindeki olası eski overlay'i temizle
+      if (col.querySelector(".bdv-ig-reel")) {
+        const oldOv = videoOverlays.get(video);
+        if (oldOv) { oldOv.remove(); videoOverlays.delete(video); }
+        injectedAny = true;
+        return;
+      }
+
+      let slot = saveBtn;
+      while (slot && slot.parentElement && slot.parentElement !== col) {
+        slot = slot.parentElement;
+      }
+      if (!slot || slot.parentElement !== col) return;
+
+      const card = findLowestCommonAncestor(video, col);
+      const wrap = createButton(() => resolveVideoUrl(video, card), {
         isGif: isGifMedia(video),
         iconOnly: true,
         extraClass: "bdv-ig-reel",
       });
 
-      if (saveBtn && saveBtn.parentElement) {
-        saveBtn.parentElement.insertBefore(wrap, saveBtn);
-        injectedAny = true;
-      } else if (shareBtn && shareBtn.parentElement) {
-        shareBtn.parentElement.insertBefore(wrap, shareBtn.nextSibling);
-        injectedAny = true;
-      }
+      const gap = parseFloat(getComputedStyle(col).rowGap || getComputedStyle(col).gap || "0");
+      wrap.style.margin = gap >= 10 ? "0" : "6px 0";
+
+      col.insertBefore(wrap, slot);
+
+      const oldOv = videoOverlays.get(video);
+      if (oldOv) { oldOv.remove(); videoOverlays.delete(video); }
+      injectedAny = true;
     });
+
+    if (!injectedAny) {
+      injectedAny = Array.from(document.querySelectorAll(".bdv-ig-reel")).some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < (window.innerHeight || 1000);
+      });
+    }
     return injectedAny;
   }
 
@@ -899,7 +1102,6 @@
   }
 
   function injectRedditBar() {
-    // Temizlik: sayfadan kalkmış post kayıtlarını sil
     for (const [post, wrap] of redditInjected.entries()) {
       if (!post.isConnected || !wrap.isConnected) {
         wrap.remove();
@@ -943,7 +1145,6 @@
         redditInjected.set(post, wrap);
         injectedAny = true;
       } else if (mediaList[0]) {
-        // Gönderide action-bar bulunamazsa player'ın sol üstüne yerleştir
         const target = mediaList[0];
         const anchor = target.parentElement || post;
         const rootNode = anchor.getRootNode();
@@ -956,7 +1157,6 @@
       }
     });
 
-    // old.reddit.com desteği
     if (posts.length === 0) {
       document.querySelectorAll(".thing[data-url]").forEach((thing) => {
         if (thing.querySelector("[data-bdv-injected]")) { injectedAny = true; return; }
@@ -974,7 +1174,7 @@
     return injectedAny;
   }
 
-  /* --- 6. rule34: sayfa üstünde sola yaslı (etiketler ve medyanın üstü, reklamın altında değil) --- */
+  /* --- 6. rule34 --- */
   function getRule34Media() {
     return (
       document.querySelector("#gelcomVideoPlayer") ||
@@ -995,15 +1195,10 @@
 
     const postView = document.querySelector("#post-view");
     const contentEl = document.querySelector("#content");
-    if (postView) {
-      postView.insertBefore(holder, postView.firstChild);
-    } else if (contentEl) {
-      contentEl.insertBefore(holder, contentEl.firstChild);
-    } else if (media.parentElement) {
-      media.parentElement.insertBefore(holder, media);
-    } else {
-      return false;
-    }
+    if (postView) postView.insertBefore(holder, postView.firstChild);
+    else if (contentEl) contentEl.insertBefore(holder, contentEl.firstChild);
+    else if (media.parentElement) media.parentElement.insertBefore(holder, media);
+    else return false;
     return true;
   }
 
@@ -1021,7 +1216,7 @@
     return true;
   }
 
-  /* --- Yedek / elle konumlandırma overlay --- */
+  /* --- Yedek / elle konumlandırma overlay (tıklama kalkanının üstüne çıkar) --- */
   function findAnchorParent(el) {
     let p = el.parentElement;
     for (let i = 0; i < 3 && p; i++) {
@@ -1030,6 +1225,18 @@
       p = p.parentElement;
     }
     if (!p || p === document.body || p === document.documentElement) return null;
+
+    if (location.hostname.includes("instagram.com") || location.hostname.includes("tiktok.com")) {
+      const vr = el.getBoundingClientRect();
+      let cur = p;
+      for (let i = 0; i < 5 && cur.parentElement && cur.parentElement !== document.body; i++) {
+        const parent = cur.parentElement;
+        const pr = parent.getBoundingClientRect();
+        if (pr.width > vr.width + 120 || pr.height > vr.height + 120) break;
+        cur = parent;
+      }
+      p = cur;
+    }
     return p;
   }
 
@@ -1082,7 +1289,25 @@
     const posMode = getEffectivePosMode();
 
     if (host.includes("youtube.com")) {
-      if (posMode === "hide") { document.querySelectorAll(".bdv-yt-main").forEach((el) => el.remove()); return; }
+      if (posMode === "hide") {
+        document.querySelectorAll(".bdv-yt-main, .bdv-yt-short").forEach((el) => el.remove());
+        clearAllOverlays();
+        return;
+      }
+      if (location.pathname.startsWith("/shorts/")) {
+        document.querySelectorAll(".bdv-yt-main").forEach((el) => el.remove());
+        if (["tl", "tr", "bl", "br"].includes(posMode)) {
+          document.querySelectorAll(".bdv-yt-short").forEach((el) => el.remove());
+          syncVideoOverlays(posMode);
+        } else {
+          const placed = injectYouTubeShortsBar();
+          if (placed) clearAllOverlays();
+          else syncVideoOverlays("tl");
+        }
+        document.querySelectorAll(".bdv-wrap").forEach(applyThemeClasses);
+        return;
+      }
+      document.querySelectorAll(".bdv-yt-short").forEach((el) => el.remove());
       injectYouTubeBar();
       if (!location.pathname.startsWith("/watch")) {
         syncVideoOverlays(posMode === "auto" ? "tl" : posMode);
@@ -1095,7 +1320,17 @@
 
     let placed = false;
     if (host.includes("instagram.com")) {
-      placed = /^\/reels?\//.test(location.pathname) ? injectInstagramReelsBar() : injectInstagramFeedBar();
+      if (/^\/reels?(\/|$)/.test(location.pathname)) {
+        document.querySelectorAll(".bdv-ig-feed").forEach((el) => el.remove());
+        igFeedIcons.clear();
+        placed = injectInstagramReelsBar();
+        if (placed) clearAllOverlays();
+      } else {
+        document.querySelectorAll(".bdv-ig-reel").forEach((el) => el.remove());
+        placed = injectInstagramFeedBar();
+        if (!placed) placed = injectInstagramReelsBar();
+        if (placed) clearAllOverlays();
+      }
     } else if (host.includes("x.com") || host.includes("twitter.com")) {
       placed = injectXBar();
     } else if (host.includes("reddit.com")) {
@@ -1116,13 +1351,19 @@
     scanTimer = setTimeout(scan, 160);
   }
 
-  function handleScrollCloseMenu() {
-    if (!sharedMenu || !sharedMenu.classList.contains("open")) return;
-    if (Date.now() - menuOpenedAt < 250) return;
-    if (Math.abs(window.scrollY - menuOpenedScrollY) > 20) closeMenu();
+  function handleScroll() {
+    if (sharedMenu && sharedMenu.classList.contains("open")) {
+      if (Date.now() - menuOpenedAt >= 250 && Math.abs(window.scrollY - menuOpenedScrollY) > 20) {
+        closeMenu();
+      }
+    }
+    if (location.hostname.includes("instagram.com") || location.pathname.startsWith("/shorts/")) {
+      scheduleScan();
+    }
   }
 
   function handleVisibilityChange() {
+    refreshIgFeedIcons();
     for (const [el, wrap] of videoOverlays.entries()) {
       if (!el.isConnected) { wrap.remove(); videoOverlays.delete(el); }
       else updateOverlayVisibility(el, wrap);
@@ -1133,7 +1374,7 @@
   setInterval(scan, 1200);
   window.addEventListener("yt-navigate-finish", scheduleScan);
   window.addEventListener("popstate", scheduleScan);
-  window.addEventListener("scroll", handleScrollCloseMenu, { passive: true, capture: true });
+  window.addEventListener("scroll", handleScroll, { passive: true, capture: true });
   window.addEventListener("resize", handleVisibilityChange, { passive: true });
   document.addEventListener("fullscreenchange", handleVisibilityChange);
   new MutationObserver(scheduleScan).observe(document.documentElement, { childList: true, subtree: true });

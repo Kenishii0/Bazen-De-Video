@@ -44,6 +44,101 @@
   --bdv-fill: rgba(0, 0, 0, 0.15);
 }
 
+/* YouTube Shorts sağ dikey sütun (Beğen / Yorum / Paylaş ile uyumlu yuvarlak buton) */
+.bdv-wrap.bdv-site-youtube.bdv-yt-short {
+  --bdv-bg: rgba(255, 255, 255, 0.1);
+  --bdv-bg-hover: rgba(255, 255, 255, 0.2);
+  --bdv-fg: #f1f1f1;
+  --bdv-border: transparent;
+  --bdv-fill: rgba(255, 255, 255, 0.28);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 16px 0 0 0;
+  padding: 0;
+  z-index: 30;
+  flex-shrink: 0;
+}
+.bdv-wrap.bdv-site-youtube.bdv-yt-short.bdv-light {
+  --bdv-bg: rgba(0, 0, 0, 0.05);
+  --bdv-bg-hover: rgba(0, 0, 0, 0.1);
+  --bdv-fg: #0f0f0f;
+  --bdv-fill: rgba(0, 0, 0, 0.18);
+}
+.bdv-wrap.bdv-yt-short .bdv-btn {
+  width: 48px;
+  height: 48px;
+  min-width: 48px;
+  max-width: 48px;
+  padding: 0;
+  border-radius: 50%;
+  border: none;
+  background: var(--bdv-bg);
+  color: var(--bdv-fg);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  overflow: hidden;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn:hover {
+  background: var(--bdv-bg-hover);
+}
+.bdv-wrap.bdv-yt-short .bdv-btn svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 2;
+}
+.bdv-wrap.bdv-yt-short .bdv-lbl,
+.bdv-wrap.bdv-yt-short .bdv-pct {
+  display: none;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-working {
+  min-width: 48px;
+  max-width: 48px;
+  padding: 0;
+  justify-content: center;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-working svg {
+  display: none;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-working .bdv-content {
+  justify-content: center;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-working .bdv-pct {
+  display: inline;
+  font-size: 12px;
+  font-weight: 700;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-ok,
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-err {
+  min-width: 48px;
+  max-width: 48px;
+  padding: 0;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-ok svg,
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-err svg {
+  display: none;
+}
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-ok .bdv-lbl,
+.bdv-wrap.bdv-yt-short .bdv-btn.bdv-err .bdv-lbl {
+  display: inline;
+  font-size: 17px;
+  font-weight: 700;
+}
+.bdv-short-cap {
+  font-family: "Roboto", "Arial", sans-serif;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--bdv-fg);
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
 .bdv-wrap.bdv-site-x {
   --bdv-bg: rgba(22, 24, 28, 0.88);
   --bdv-bg-hover: #2c2f36;
@@ -77,21 +172,24 @@
   --bdv-border: rgba(0, 0, 0, 0.12);
 }
 
-/* Instagram akış ve Reels: sitenin şeffaf beyaz/koyu ikonlarıyla birebir uyumlu ikon-buton */
+/* Instagram akış ve Reels: sitenin sade ikonlarıyla uyumlu ikon-buton */
 .bdv-wrap.bdv-ig-icon {
   margin: 0;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
+  z-index: 40;
 }
 .bdv-wrap.bdv-ig-icon.bdv-ig-feed {
-  margin-right: 12px;
+  position: absolute;
+  margin: 0;
+  pointer-events: auto;
 }
 .bdv-wrap.bdv-ig-icon.bdv-ig-reel {
-  margin: 6px 0;
-  align-self: center;
   display: flex;
-  width: 100%;
+  align-self: center;
+  width: auto;
+  margin: 6px 0;
 }
 .bdv-wrap.bdv-ig-icon .bdv-btn {
   background: transparent !important;
@@ -282,19 +380,20 @@
 .bdv-wrap svg { width: 15px; height: 15px; flex-shrink: 0; }
 .bdv-compact svg { width: 13px; height: 13px; }
 
+/* Yedek / elle konumlandırma overlay'i: oynatıcı tıklama kalkanının üstünde */
 .bdv-overlay {
   position: absolute;
   margin: 0;
-  z-index: 50;
+  z-index: 99999;
   opacity: var(--bdv-opacity, 0.90);
   transition: opacity 0.16s ease;
-  pointer-events: auto;
+  pointer-events: auto !important;
 }
 .bdv-overlay.bdv-pos-tl { top: 10px; left: 10px; right: auto; bottom: auto; }
 .bdv-overlay.bdv-pos-tr { top: 10px; right: 10px; left: auto; bottom: auto; }
 .bdv-overlay.bdv-pos-bl { bottom: 10px; left: 10px; top: auto; right: auto; }
 .bdv-overlay.bdv-pos-br { bottom: 10px; right: 10px; top: auto; left: auto; }
-.bdv-overlay:hover, .bdv-overlay.bdv-active { opacity: 1; z-index: 60; }
+.bdv-overlay:hover, .bdv-overlay.bdv-active { opacity: 1; z-index: 100000; }
 
 .bdv-drag-mode .bdv-btn {
   outline: 2px dashed #7aa7ff !important;
