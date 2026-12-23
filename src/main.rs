@@ -1,19 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Condvar, Mutex};
+use tauri::{AppHandle, Emitter, State};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.11";
+const CURRENT_VERSION: &str = "1.12.12";
 const GITHUB_REPO: &str = "Kenishii0/Bazen-De-Video";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
+const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
 
 const EXT_MANIFEST: &str = include_str!("../extension/manifest.json");
 const EXT_BACKGROUND: &str = include_str!("../extension/background.js");
@@ -36,6 +39,8 @@ struct ProgressPayload {
 #[derive(Serialize, Clone, Default)]
 struct BridgeStatus {
     active: bool,
+    active_id: Option<u64>,
+    queue_len: usize,
     stage: String,
     percent: f32,
     speed: String,
@@ -47,9 +52,109 @@ struct BridgeStatus {
 
 type SharedBridgeStatus = Arc<Mutex<BridgeStatus>>;
 
+#[derive(Serialize, Clone)]
+struct SubtitleOption {
+    lang: String,
+    name: String,
+    is_auto: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct VideoPreview {
+    url: String,
+    title: String,
+    uploader: String,
+    platform: String,
+    duration: u64,
+    thumbnail: String,
+    is_live: bool,
+    qualities: Vec<u32>,
+    subtitles: Vec<SubtitleOption>,
+}
+
+#[derive(Serialize, Clone)]
+struct QueueItem {
+    id: u64,
+    url: String,
+    title: String,
+    thumbnail: String,
+    format: String,
+    quality: String,
+    fps: String,
+    bitrate: String,
+    trim_start: String,
+    trim_end: String,
+    sub_lang: String,
+    sub_mode: String,
+    sub_auto: bool,
+    source: String,
+    status: String, // "queued" | "active" | "done" | "error" | "cancelled"
+    stage: String,
+    percent: f32,
+    speed: String,
+    eta: String,
+    message: String,
+    error: String,
+    created_at: u64,
+}
+
+#[derive(Clone)]
+struct DownloadOptions {
+    url: String,
+    title: String,
+    thumbnail: String,
+    format: String,
+    quality: String,
+    fps: String,
+    bitrate: String,
+    trim_start: String,
+    trim_end: String,
+    sub_lang: String,
+    sub_mode: String, // "none" | "file" | "embed"
+    sub_auto: bool,
+    source: String,
+}
+
+struct QueueInner {
+    items: Vec<QueueItem>,
+    pending: VecDeque<u64>,
+    jobs: HashMap<u64, DownloadOptions>,
+    waiters: HashMap<u64, SyncSender<Result<String, String>>>,
+    active_id: Option<u64>,
+    active_pid: Option<u32>,
+    cancel_requested_id: Option<u64>,
+    next_id: u64,
+}
+
+impl QueueInner {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            pending: VecDeque::new(),
+            jobs: HashMap::new(),
+            waiters: HashMap::new(),
+            active_id: None,
+            active_pid: None,
+            cancel_requested_id: None,
+            next_id: 1,
+        }
+    }
+}
+
+struct QueueState {
+    inner: Mutex<QueueInner>,
+    cvar: Condvar,
+}
+
+type SharedQueue = Arc<QueueState>;
+
 #[derive(Deserialize)]
 struct BridgeDownloadReq {
     url: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    thumbnail: Option<String>,
     #[serde(default = "default_format")]
     format: String,
     #[serde(default = "default_quality")]
@@ -58,8 +163,47 @@ struct BridgeDownloadReq {
     fps: String,
     #[serde(default = "default_bitrate")]
     bitrate: String,
+    #[serde(default)]
+    trim_start: Option<String>,
+    #[serde(default)]
+    trim_end: Option<String>,
+    #[serde(default)]
+    sub_lang: Option<String>,
+    #[serde(default)]
+    sub_mode: Option<String>,
+    #[serde(default)]
+    sub_auto: Option<bool>,
     #[serde(default = "default_bridge_source")]
     source: String,
+}
+
+#[derive(Deserialize)]
+struct EnqueueReq {
+    url: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    thumbnail: Option<String>,
+    #[serde(default = "default_format")]
+    format: String,
+    #[serde(default = "default_quality")]
+    quality: String,
+    #[serde(default = "default_best")]
+    fps: String,
+    #[serde(default = "default_bitrate")]
+    bitrate: String,
+    #[serde(default)]
+    trim_start: Option<String>,
+    #[serde(default)]
+    trim_end: Option<String>,
+    #[serde(default)]
+    sub_lang: Option<String>,
+    #[serde(default)]
+    sub_mode: Option<String>,
+    #[serde(default)]
+    sub_auto: Option<bool>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 fn default_format() -> String {
@@ -94,6 +238,7 @@ struct VideoMeta {
     width: u32,
     height: u32,
     acodec: Option<String>,
+    has_subs: bool,
 }
 
 impl VideoMeta {
@@ -110,6 +255,12 @@ fn silent_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+fn kill_process_tree(pid: u32) {
+    let _ = silent_cmd("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .status();
 }
 
 fn app_data_dir() -> PathBuf {
@@ -177,7 +328,6 @@ fn append_log(level: &str, msg: &str) {
 }
 
 fn find_tool_dir() -> Option<PathBuf> {
-    // 1. Kullanıcının yerel olarak kurduğu/güncellediği tam klasör
     let local_bin = app_bin_dir();
     if local_bin.join("yt-dlp.exe").exists()
         && local_bin.join("ffmpeg.exe").exists()
@@ -186,19 +336,16 @@ fn find_tool_dir() -> Option<PathBuf> {
         return Some(local_bin);
     }
 
-    // 2. Installer içine gömülen araçlar (yeni PC'de ilk açılışta direkt çalışır)
     for d in bundled_bin_dirs() {
         if d.join("yt-dlp.exe").exists() {
             return Some(d);
         }
     }
 
-    // 3. Eksik de olsa yerel klasör
     if local_bin.join("yt-dlp.exe").exists() {
         return Some(local_bin);
     }
 
-    // 4. Geliştirme/sunucu klasörü (varsa)
     let server_dir = PathBuf::from(r"C:\video_indirici");
     if server_dir.join("yt-dlp.exe").exists() {
         return Some(server_dir);
@@ -257,6 +404,10 @@ fn emit_progress(app: &AppHandle, kind: &str, stage: &str, percent: f32, speed: 
     );
 }
 
+fn emit_queue_snapshot(app: &AppHandle, items: &[QueueItem]) {
+    let _ = app.emit("queue_update", items);
+}
+
 fn parse_ver(v: &str) -> Vec<u32> {
     v.trim()
         .trim_start_matches('v')
@@ -294,6 +445,101 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn parse_timestamp_secs(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = s.split(':').collect();
+    let total = match parts.as_slice() {
+        [sec] => sec.trim().parse::<f64>().ok()?,
+        [min, sec] => {
+            let m = min.trim().parse::<u64>().ok()?;
+            let s_val = sec.trim().parse::<f64>().ok()?;
+            if !s_val.is_finite() || s_val < 0.0 {
+                return None;
+            }
+            (m as f64) * 60.0 + s_val
+        }
+        [hr, min, sec] => {
+            let h = hr.trim().parse::<u64>().ok()?;
+            let m = min.trim().parse::<u64>().ok()?;
+            let s_val = sec.trim().parse::<f64>().ok()?;
+            if !s_val.is_finite() || s_val < 0.0 {
+                return None;
+            }
+            (h as f64) * 3600.0 + (m as f64) * 60.0 + s_val
+        }
+        _ => return None,
+    };
+    if !total.is_finite() || total < 0.0 {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+fn resolve_trim_bounds(
+    trim_start: &str,
+    trim_end: &str,
+) -> Result<(Option<f64>, Option<f64>), String> {
+    let start_raw = trim_start.trim();
+    let end_raw = trim_end.trim();
+
+    let start = if start_raw.is_empty() {
+        None
+    } else {
+        Some(parse_timestamp_secs(start_raw).ok_or_else(|| {
+            "Geçersiz kırpma başlangıç zamanı (örnek: 15, 01:20 veya 00:01:20).".to_string()
+        })?)
+    };
+
+    let end = if end_raw.is_empty() {
+        None
+    } else {
+        Some(parse_timestamp_secs(end_raw).ok_or_else(|| {
+            "Geçersiz kırpma bitiş zamanı (örnek: 45, 02:10 veya 00:02:10).".to_string()
+        })?)
+    };
+
+    if let (Some(st), Some(en)) = (start, end) {
+        if en <= st {
+            return Err("Kırpma bitiş zamanı başlangıçtan büyük olmalı.".to_string());
+        }
+    }
+
+    Ok((start, end))
+}
+
+fn format_ffmpeg_secs(secs: f64) -> String {
+    format!("{:.3}", secs.max(0.0))
+}
+
+fn sanitize_sub_lang(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ','))
+        .collect::<String>()
+        .trim_matches(',')
+        .to_string()
+}
+
+fn normalize_sub_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "file" | "srt" => "file".to_string(),
+        "embed" => "embed".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+fn normalize_format(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "audio" => "audio".to_string(),
+        "gif" => "gif".to_string(),
+        _ => "video".to_string(),
+    }
+}
+
 fn is_direct_gif_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let base = lower.split('?').next().unwrap_or(&lower);
@@ -309,6 +555,30 @@ fn is_audio_ext_path(path: &Path) -> bool {
     matches!(
         ext.as_str(),
         "m4a" | "mp3" | "opus" | "ogg" | "aac" | "wav" | "flac"
+    )
+}
+
+fn is_subtitle_or_meta_ext(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "srt"
+            | "vtt"
+            | "ass"
+            | "ssa"
+            | "lrc"
+            | "json"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "description"
+            | "part"
+            | "ytdl"
     )
 }
 
@@ -393,6 +663,72 @@ fn normalize_instagram_url(url: &str) -> String {
     trimmed.to_string()
 }
 
+fn is_job_cancelled(queue: &SharedQueue, job_id: u64) -> bool {
+    queue
+        .inner
+        .lock()
+        .map(|g| g.cancel_requested_id == Some(job_id))
+        .unwrap_or(false)
+}
+
+fn set_active_pid(queue: &SharedQueue, job_id: u64, pid: Option<u32>) -> bool {
+    if let Ok(mut g) = queue.inner.lock() {
+        if g.active_id == Some(job_id) {
+            g.active_pid = pid;
+        }
+        return g.cancel_requested_id == Some(job_id);
+    }
+    false
+}
+
+fn update_job_progress(
+    app: &AppHandle,
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
+    stage: &str,
+    percent: f32,
+    speed: &str,
+    eta: &str,
+    force_emit_queue: bool,
+) {
+    let safe_pct = percent.clamp(0.0, 100.0);
+    if let Ok(mut b) = bridge.lock() {
+        b.active = true;
+        b.active_id = Some(job_id);
+        b.stage = stage.to_string();
+        b.percent = safe_pct;
+        b.speed = speed.to_string();
+        b.eta = eta.to_string();
+    }
+    emit_progress(app, "download", stage, safe_pct, speed, eta);
+
+    let snapshot = {
+        if let Ok(mut q) = queue.inner.lock() {
+            let mut should_emit = force_emit_queue;
+            if let Some(item) = q.items.iter_mut().find(|it| it.id == job_id) {
+                if item.stage != stage || (safe_pct - item.percent).abs() >= 1.0 {
+                    should_emit = true;
+                }
+                item.stage = stage.to_string();
+                item.percent = safe_pct;
+                item.speed = speed.to_string();
+                item.eta = eta.to_string();
+            }
+            if should_emit {
+                Some(q.items.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(items) = snapshot {
+        emit_queue_snapshot(app, &items);
+    }
+}
+
 fn probe_video_meta(ffprobe_path: &Path, file_path: &Path) -> Option<VideoMeta> {
     if !ffprobe_path.exists() || !file_path.exists() {
         return None;
@@ -446,35 +782,120 @@ fn probe_video_meta(ffprobe_path: &Path, file_path: &Path) -> Option<VideoMeta> 
         .output()
     {
         if a_out.status.success() {
-            let a_txt = String::from_utf8_lossy(&a_out.stdout).trim().to_ascii_lowercase();
+            let a_txt = String::from_utf8_lossy(&a_out.stdout)
+                .trim()
+                .to_ascii_lowercase();
             if !a_txt.is_empty() {
                 meta.acodec = Some(a_txt.lines().next().unwrap_or("").trim().to_string());
             }
         }
     }
 
+    if let Ok(s_out) = silent_cmd(ffprobe_path)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "s:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(file_path)
+        .output()
+    {
+        if s_out.status.success() {
+            let s_txt = String::from_utf8_lossy(&s_out.stdout);
+            meta.has_subs = !s_txt.trim().is_empty();
+        }
+    }
+
     Some(meta)
 }
 
-fn transcode_to_h264(
+fn tail_utf8(text: &str, max_bytes: usize) -> &str {
+    let trimmed = text.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed;
+    }
+    let mut idx = trimmed.len() - max_bytes;
+    while idx < trimmed.len() && !trimmed.is_char_boundary(idx) {
+        idx += 1;
+    }
+    &trimmed[idx..]
+}
+
+fn run_ffmpeg_cancellable(
+    mut cmd: Command,
+    queue: &SharedQueue,
+    job_id: u64,
+) -> Result<(bool, String), String> {
+    if is_job_cancelled(queue, job_id) {
+        return Err("İptal edildi.".to_string());
+    }
+
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ffmpeg başlatılamadı: {}", e))?;
+
+    let stderr = child.stderr.take();
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(e) = stderr {
+            let _ = BufReader::new(e).read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let pid = child.id();
+    if set_active_pid(queue, job_id, Some(pid)) {
+        kill_process_tree(pid);
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("ffmpeg beklenirken hata: {}", e))?;
+    let _ = set_active_pid(queue, job_id, None);
+    let stderr_text = err_handle.join().unwrap_or_default();
+
+    if is_job_cancelled(queue, job_id) {
+        return Err("İptal edildi.".to_string());
+    }
+
+    Ok((status.success(), stderr_text))
+}
+
+fn transcode_or_trim_video(
     app: &AppHandle,
-    bridge_status: Option<&SharedBridgeStatus>,
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
     ffmpeg_path: &Path,
     input_path: &Path,
     copy_video: bool,
     copy_audio: bool,
     has_audio: bool,
+    has_subs: bool,
+    trim_start: Option<f64>,
+    trim_end: Option<f64>,
 ) -> Result<PathBuf, String> {
     let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
     let stem = input_path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "BazenDeVideo".to_string());
-    let tmp_out = parent.join(format!("{}_h264_tmp.mp4", stem));
+    let tmp_out = parent.join(format!("{}_bdv_tmp.mp4", stem));
     let final_out = parent.join(format!("{}.mp4", stem));
     let bak = parent.join(format!("{}_orig_bak", stem));
+    let has_trim = trim_start.is_some() || trim_end.is_some();
 
-    let stage_text = if !copy_video {
+    let stage_text = if has_trim && !copy_video {
+        "Kırpılıyor ve H.264'e çevriliyor..."
+    } else if has_trim {
+        "Video kırpılıyor..."
+    } else if !copy_video {
         "H.264'e çevriliyor..."
     } else if has_audio && !copy_audio {
         "Ses AAC'ye çevriliyor..."
@@ -482,19 +903,31 @@ fn transcode_to_h264(
         "MP4 kapsayıcıya alınıyor..."
     };
 
-    if let Some(st) = bridge_status {
-        if let Ok(mut g) = st.lock() {
-            g.stage = stage_text.to_string();
-            g.percent = 97.0;
-        }
-    }
-    emit_progress(app, "download", stage_text, 97.0, "-", "-");
+    update_job_progress(app, bridge, queue, job_id, stage_text, 97.0, "-", "-", true);
 
     let mut cmd = silent_cmd(ffmpeg_path);
-    cmd.args(["-y", "-i"]).arg(input_path);
-    cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
+    cmd.arg("-y");
+    if let Some(st) = trim_start {
+        cmd.args(["-ss", &format_ffmpeg_secs(st)]);
+    }
+    cmd.arg("-i").arg(input_path);
+    if let Some(en) = trim_end {
+        let dur = match trim_start {
+            Some(st) => (en - st).max(0.1),
+            None => en.max(0.1),
+        };
+        cmd.args(["-t", &format_ffmpeg_secs(dur)]);
+    }
 
-    if copy_video {
+    cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
+    if has_subs {
+        cmd.args(["-map", "0:s?"]);
+    }
+
+    let do_copy_video = copy_video && !has_trim;
+    let do_copy_audio = copy_audio && !has_trim;
+
+    if do_copy_video {
         cmd.args(["-c:v", "copy"]);
     } else {
         cmd.args([
@@ -514,37 +947,35 @@ fn transcode_to_h264(
     }
 
     if has_audio {
-        if copy_audio {
+        if do_copy_audio {
             cmd.args(["-c:a", "copy"]);
         } else {
             cmd.args(["-c:a", "aac", "-b:a", "192k"]);
         }
     }
 
+    if has_subs {
+        cmd.args(["-c:s", "mov_text"]);
+    }
+
     cmd.args(["-movflags", "+faststart"]).arg(&tmp_out);
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("ffmpeg dönüştürme başlatılamadı: {}", e))?;
+    let (ok, err_raw) = match run_ffmpeg_cancellable(cmd, queue, job_id) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_out);
+            return Err(e);
+        }
+    };
 
     let ok_size = tmp_out.metadata().map(|m| m.len() > 0).unwrap_or(false);
-    if !output.status.success() || !ok_size {
+    if !ok || !ok_size {
         let _ = fs::remove_file(&tmp_out);
-        let err_raw = String::from_utf8_lossy(&output.stderr);
-        let err_trim = err_raw.trim();
-        let err_tail = if err_trim.len() > 300 {
-            let mut idx = err_trim.len() - 300;
-            while idx < err_trim.len() && !err_trim.is_char_boundary(idx) {
-                idx += 1;
-            }
-            &err_trim[idx..]
-        } else {
-            err_trim
-        };
+        let err_tail = tail_utf8(&err_raw, 300);
         return Err(if err_tail.is_empty() {
-            "Video H.264 formatına dönüştürülemedi.".to_string()
+            "Video işlenemedi.".to_string()
         } else {
-            format!("Video H.264 formatına dönüştürülemedi: {}", err_tail)
+            format!("Video işlenemedi: {}", err_tail)
         });
     }
 
@@ -566,45 +997,103 @@ fn transcode_to_h264(
                 let _ = fs::rename(&bak, &final_out);
             }
             let _ = fs::remove_file(&tmp_out);
-            Err(format!("Dönüştürülen dosya taşınamadı: {}", e))
+            Err(format!("İşlenen dosya taşınamadı: {}", e))
         }
     }
 }
 
-fn set_bridge_error(bridge_status: Option<&SharedBridgeStatus>, err_msg: &str) {
-    if let Some(st) = bridge_status {
-        if let Ok(mut g) = st.lock() {
-            g.active = false;
-            g.last_ok = false;
-            g.last_error = err_msg.to_string();
-        }
-    }
-}
+fn trim_audio_file(
+    app: &AppHandle,
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
+    ffmpeg_path: &Path,
+    input_path: &Path,
+    bitrate: &str,
+    trim_start: Option<f64>,
+    trim_end: Option<f64>,
+) -> Result<PathBuf, String> {
+    let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = input_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "BazenDeVideo".to_string());
+    let tmp_out = parent.join(format!("{}_trim_tmp.mp3", stem));
+    let bak = parent.join(format!("{}_orig_bak.mp3", stem));
 
-fn set_bridge_ok(bridge_status: Option<&SharedBridgeStatus>, ok_msg: &str) {
-    if let Some(st) = bridge_status {
-        if let Ok(mut g) = st.lock() {
-            g.active = false;
-            g.stage = "Tamamlandı!".to_string();
-            g.percent = 100.0;
-            g.last_ok = true;
-            g.last_msg = ok_msg.to_string();
-            g.last_error.clear();
+    update_job_progress(
+        app,
+        bridge,
+        queue,
+        job_id,
+        "Ses kırpılıyor...",
+        97.0,
+        "-",
+        "-",
+        true,
+    );
+
+    let mut cmd = silent_cmd(ffmpeg_path);
+    cmd.arg("-y");
+    if let Some(st) = trim_start {
+        cmd.args(["-ss", &format_ffmpeg_secs(st)]);
+    }
+    cmd.arg("-i").arg(input_path);
+    if let Some(en) = trim_end {
+        let dur = match trim_start {
+            Some(st) => (en - st).max(0.1),
+            None => en.max(0.1),
+        };
+        cmd.args(["-t", &format_ffmpeg_secs(dur)]);
+    }
+    cmd.args(["-vn", "-c:a", "libmp3lame", "-b:a", bitrate])
+        .arg(&tmp_out);
+
+    let (ok, err_raw) = match run_ffmpeg_cancellable(cmd, queue, job_id) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_out);
+            return Err(e);
+        }
+    };
+
+    let ok_size = tmp_out.metadata().map(|m| m.len() > 0).unwrap_or(false);
+    if !ok || !ok_size {
+        let _ = fs::remove_file(&tmp_out);
+        let err_tail = tail_utf8(&err_raw, 260);
+        return Err(if err_tail.is_empty() {
+            "Ses kırpılamadı.".to_string()
+        } else {
+            format!("Ses kırpılamadı: {}", err_tail)
+        });
+    }
+
+    let _ = fs::remove_file(&bak);
+    let _ = fs::rename(input_path, &bak);
+    match fs::rename(&tmp_out, input_path) {
+        Ok(_) => {
+            let _ = fs::remove_file(&bak);
+            Ok(input_path.to_path_buf())
+        }
+        Err(e) => {
+            if bak.exists() {
+                let _ = fs::rename(&bak, input_path);
+            }
+            let _ = fs::remove_file(&tmp_out);
+            Err(format!("Kırpılan ses taşınamadı: {}", e))
         }
     }
 }
 
 fn run_download_local(
     app: &AppHandle,
-    bridge_status: Option<&SharedBridgeStatus>,
-    source: &str,
-    url: String,
-    format: String,
-    quality: String,
-    fps: String,
-    bitrate: String,
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
+    opts: &DownloadOptions,
 ) -> Result<String, String> {
-    let raw_url = url.trim().to_string();
+    let source = opts.source.as_str();
+    let raw_url = opts.url.trim().to_string();
     if raw_url.is_empty() {
         append_log("WARN", &format!("[{}] Boş link ile indirme denendi.", source));
         return Err("Lütfen bir video linki yapıştır.".to_string());
@@ -613,45 +1102,49 @@ fn run_download_local(
     if is_invalid_ig_collection_url(&raw_url) {
         let err_msg = "Geçersiz Instagram Reels sayfa/ses linki yakalandı. Videonun kendi linkiyle (/reel/KOD/) tekrar dene.".to_string();
         append_log("WARN", &format!("[{}] Geçersiz IG linki: {}", source, raw_url));
-        set_bridge_error(bridge_status, &err_msg);
         return Err(err_msg);
     }
 
-    let url = normalize_instagram_url(&raw_url);
+    let (trim_start, trim_end) = resolve_trim_bounds(&opts.trim_start, &opts.trim_end)?;
+    let has_trim = trim_start.is_some() || trim_end.is_some();
 
-    let fmt_norm = match format.trim().to_ascii_lowercase().as_str() {
-        "audio" => "audio",
-        "gif" => "gif",
-        _ => "video",
-    };
+    let url = normalize_instagram_url(&raw_url);
+    let fmt_norm = normalize_format(&opts.format);
     let is_gif = fmt_norm == "gif";
+    let sub_mode = normalize_sub_mode(&opts.sub_mode);
+    let sub_lang = sanitize_sub_lang(&opts.sub_lang);
     let out_dir = downloads_dir();
 
-    if let Some(st) = bridge_status {
-        if let Ok(mut g) = st.lock() {
-            g.active = true;
-            g.stage = "Başlatılıyor...".to_string();
-            g.percent = 0.0;
-            g.speed = "-".to_string();
-            g.eta = "-".to_string();
-            g.last_ok = false;
-            g.last_msg.clear();
-            g.last_error.clear();
-        }
-    }
-    emit_progress(app, "download", "Başlatılıyor...", 0.0, "-", "-");
+    update_job_progress(
+        app,
+        bridge,
+        queue,
+        job_id,
+        "Başlatılıyor...",
+        0.0,
+        "-",
+        "-",
+        true,
+    );
 
-    // Doğrudan .gif linki ise yt-dlp gerektirmeden hızlıca indir
-    if is_gif && is_direct_gif_url(&url) {
+    if is_job_cancelled(queue, job_id) {
+        return Err("İptal edildi.".to_string());
+    }
+
+    if is_gif && !has_trim && is_direct_gif_url(&url) {
         append_log("INFO", &format!("[{}] Doğrudan GIF indiriliyor: {}", source, url));
         let gif_out = out_dir.join(format!("BazenDeVideo_{}.gif", now_secs()));
-        if let Some(st) = bridge_status {
-            if let Ok(mut g) = st.lock() {
-                g.stage = "GIF indiriliyor...".to_string();
-                g.percent = 35.0;
-            }
-        }
-        emit_progress(app, "download", "GIF indiriliyor...", 35.0, "-", "-");
+        update_job_progress(
+            app,
+            bridge,
+            queue,
+            job_id,
+            "GIF indiriliyor...",
+            35.0,
+            "-",
+            "-",
+            true,
+        );
 
         let status = silent_cmd("curl.exe")
             .args([
@@ -665,23 +1158,23 @@ fn run_download_local(
             .status()
             .map_err(|e| format!("GIF indirilemedi: {}", e))?;
 
+        if is_job_cancelled(queue, job_id) {
+            let _ = fs::remove_file(&gif_out);
+            return Err("İptal edildi.".to_string());
+        }
+
         if status.success() && gif_out.exists() {
             let ok_msg = format!("GIF indirildi! Klasör: {}", out_dir.display());
-            set_bridge_ok(bridge_status, &ok_msg);
             emit_progress(app, "download", "Tamamlandı!", 100.0, "-", "0s");
             return Ok(ok_msg);
         } else {
             let _ = fs::remove_file(&gif_out);
-            let err_msg = "GIF dosyası indirilemedi.".to_string();
-            set_bridge_error(bridge_status, &err_msg);
-            return Err(err_msg);
+            return Err("GIF dosyası indirilemedi.".to_string());
         }
     }
 
     let dir = find_tool_dir().ok_or_else(|| {
-        let msg = "Gerekli araçlar bulunamadı. Sol menüden 'Ayarlar & Kurulum' sekmesine girip 'Eksik Araçları İndir / Kur' butonuna bas.".to_string();
-        set_bridge_error(bridge_status, &msg);
-        msg
+        "Gerekli araçlar bulunamadı. Sol menüden 'Ayarlar & Kurulum' sekmesine girip 'Eksik Araçları İndir / Kur' butonuna bas.".to_string()
     })?;
 
     let ytdlp_path = dir.join("yt-dlp.exe");
@@ -692,22 +1185,24 @@ fn run_download_local(
     let has_ffmpeg = ffmpeg_path.exists();
     let has_deno = deno_opt.is_some();
 
-    if is_gif && !has_ffmpeg {
-        let err_msg = "GIF dönüştürme için ffmpeg.exe gerekli. 'Ayarlar & Kurulum' sekmesinden araçları kur.".to_string();
-        append_log("ERROR", &format!("[{}] GIF için ffmpeg eksik: {}", source, dir.display()));
-        set_bridge_error(bridge_status, &err_msg);
-        return Err(err_msg);
-    }
-
-    if fmt_norm == "audio" && !has_ffmpeg {
-        let err_msg = "MP3 dönüştürme için ffmpeg.exe gerekli. 'Ayarlar & Kurulum' sekmesinden araçları kur.".to_string();
-        append_log("ERROR", &format!("[{}] MP3 için ffmpeg eksik: {}", source, dir.display()));
-        set_bridge_error(bridge_status, &err_msg);
+    if (is_gif || fmt_norm == "audio" || has_trim) && !has_ffmpeg {
+        let label = if is_gif {
+            "GIF dönüştürme"
+        } else if fmt_norm == "audio" {
+            "MP3 dönüştürme"
+        } else {
+            "Kırpma"
+        };
+        let err_msg = format!(
+            "{} için ffmpeg.exe gerekli. 'Ayarlar & Kurulum' sekmesinden araçları kur.",
+            label
+        );
+        append_log("ERROR", &format!("[{}] {}", source, err_msg));
         return Err(err_msg);
     }
 
     let ts = now_secs();
-    let temp_gif_src = std::env::temp_dir().join(format!("bdv_gif_src_{}.mp4", ts));
+    let temp_gif_src = std::env::temp_dir().join(format!("bdv_gif_src_{}_{}.mp4", ts, job_id));
     let out_tpl = if is_gif {
         temp_gif_src.to_string_lossy().to_string()
     } else {
@@ -744,25 +1239,25 @@ fn run_download_local(
     }
 
     let selected_fmt_log: String;
+    let mp3_bitrate = match opts.bitrate.as_str() {
+        "320K" | "192K" | "128K" => opts.bitrate.as_str(),
+        _ => "192K",
+    };
 
     if fmt_norm == "audio" {
-        let br = match bitrate.as_str() {
-            "320K" | "192K" | "128K" => bitrate.as_str(),
-            _ => "192K",
-        };
-        selected_fmt_log = format!("mp3 ({})", br);
+        selected_fmt_log = format!("mp3 ({})", mp3_bitrate);
         cmd.args([
             "-x",
             "--audio-format",
             "mp3",
             "--audio-quality",
-            br,
+            mp3_bitrate,
             "-o",
             &out_tpl,
             &url,
         ]);
     } else if is_gif {
-        let target_res = if quality == "480" { "480" } else { "720" };
+        let target_res = if opts.quality == "480" { "480" } else { "720" };
         let sort_expr = format!("res:{},vcodec:h264,acodec:aac,ext:mp4:m4a", target_res);
         let fmt_expr = "bv*[vcodec!=none]+ba/b[vcodec!=none]/bv*[vcodec!=none]";
         selected_fmt_log = format!("-S {} -f {}", sort_expr, fmt_expr);
@@ -778,8 +1273,7 @@ fn run_download_local(
             &url,
         ]);
     } else {
-        // -S içindeki res: kısa kenarı baz alır (dikey 1080x1920 Reels dahil doğru seçer)
-        let sort_expr = match (quality.as_str(), fps.as_str()) {
+        let sort_expr = match (opts.quality.as_str(), opts.fps.as_str()) {
             (q @ ("2160" | "1440" | "1080" | "720" | "480" | "360"), f @ ("60" | "30")) => {
                 format!("res:{},fps:{},vcodec:h264,acodec:aac,ext:mp4:m4a", q, f)
             }
@@ -803,23 +1297,40 @@ fn run_download_local(
         if has_ffmpeg {
             cmd.args(["--merge-output-format", "mp4"]);
         }
+
+        if sub_mode != "none" && !sub_lang.is_empty() {
+            cmd.args(["--sub-langs", &sub_lang, "--write-subs", "--sub-format", "srt/best"]);
+            if opts.sub_auto {
+                cmd.arg("--write-auto-subs");
+            }
+            if has_ffmpeg {
+                cmd.args(["--convert-subs", "srt"]);
+                if sub_mode == "embed" {
+                    cmd.arg("--embed-subs");
+                }
+            }
+        }
+
         cmd.args(["-o", &out_tpl, &url]);
     }
 
     append_log(
         "INFO",
         &format!(
-            "[{}] İndirme başlatıldı: format={} quality={} fps={} bitrate={} ffmpeg={} ffprobe={} deno={} cookies={} dir={} fmt={} url={}",
+            "[{}] (#{}) İndirme başlatıldı: format={} quality={} fps={} trim={:?}-{:?} sub={}:{}(auto={}) ffmpeg={} deno={} cookies={} fmt={} url={}",
             source,
+            job_id,
             fmt_norm,
-            quality,
-            fps,
-            bitrate,
+            opts.quality,
+            opts.fps,
+            trim_start,
+            trim_end,
+            sub_mode,
+            sub_lang,
+            opts.sub_auto,
             has_ffmpeg,
-            ffprobe_path.exists(),
             has_deno,
             cookies_opt.is_some(),
-            dir.display(),
             selected_fmt_log,
             url
         ),
@@ -828,7 +1339,6 @@ fn run_download_local(
     let mut child = cmd.spawn().map_err(|e| {
         let msg = format!("yt-dlp başlatılamadı: {}", e);
         append_log("ERROR", &msg);
-        set_bridge_error(bridge_status, &msg);
         msg
     })?;
 
@@ -851,8 +1361,14 @@ fn run_download_local(
         err_text
     });
 
+    let pid = child.id();
+    if set_active_pid(queue, job_id, Some(pid)) {
+        kill_process_tree(pid);
+    }
+
     let mut merged_path: Option<PathBuf> = None;
     let mut last_video_dest_path: Option<PathBuf> = None;
+    let mut last_audio_dest_path: Option<PathBuf> = None;
     let mut last_dest_path: Option<PathBuf> = None;
 
     if let Some(out) = stdout {
@@ -862,17 +1378,25 @@ fn run_download_local(
                 || line.contains("[Merger]")
                 || line.contains("[VideoRemuxer]")
                 || line.contains("[MoveFiles]")
+                || line.contains("[EmbedSubtitle]")
+                || line.contains("[ExtractAudio]")
                 || line.contains("Destination:")
             {
-                append_log("INFO", &format!("[{}] yt-dlp: {}", source, line.trim()));
+                append_log("INFO", &format!("[{}] (#{}) yt-dlp: {}", source, job_id, line.trim()));
             }
 
             if let Some(rest) = line.strip_prefix("[Merger] Merging formats into \"") {
                 if let Some(p) = rest.strip_suffix('"') {
                     merged_path = Some(PathBuf::from(p));
                 }
+            } else if let Some(rest) = line.strip_prefix("[EmbedSubtitle] Embedding subtitles in \"") {
+                if let Some(p) = rest.strip_suffix('"') {
+                    merged_path = Some(PathBuf::from(p));
+                }
             } else if let Some(p) = parse_moved_path(&line) {
-                merged_path = Some(p);
+                if !is_subtitle_or_meta_ext(&p) {
+                    merged_path = Some(p);
+                }
             } else if line.contains("[VideoRemuxer]") {
                 if let Some(idx) = line.find("Destination: ") {
                     let p = line[idx + "Destination: ".len()..].trim();
@@ -880,66 +1404,91 @@ fn run_download_local(
                         merged_path = Some(PathBuf::from(p));
                     }
                 }
+            } else if line.contains("[ExtractAudio]") {
+                if let Some(idx) = line.find("Destination: ") {
+                    let p = line[idx + "Destination: ".len()..].trim();
+                    if !p.is_empty() {
+                        let pb = PathBuf::from(p);
+                        last_audio_dest_path = Some(pb.clone());
+                        last_dest_path = Some(pb);
+                    }
+                }
             } else if let Some(idx) = line.find("Destination: ") {
                 let p = line[idx + "Destination: ".len()..].trim();
                 if !p.is_empty() {
                     let pb = PathBuf::from(p);
-                    if !is_audio_ext_path(&pb) {
-                        last_video_dest_path = Some(pb.clone());
+                    if !is_subtitle_or_meta_ext(&pb) {
+                        if is_audio_ext_path(&pb) {
+                            last_audio_dest_path = Some(pb.clone());
+                        } else {
+                            last_video_dest_path = Some(pb.clone());
+                        }
+                        last_dest_path = Some(pb);
                     }
-                    last_dest_path = Some(pb);
                 }
             } else if let Some(rest) = line.strip_prefix("[download] ") {
                 if let Some(p) = rest.strip_suffix(" has already been downloaded") {
                     let pb = PathBuf::from(p.trim());
-                    if !is_audio_ext_path(&pb) {
-                        last_video_dest_path = Some(pb.clone());
+                    if !is_subtitle_or_meta_ext(&pb) {
+                        if is_audio_ext_path(&pb) {
+                            last_audio_dest_path = Some(pb.clone());
+                        } else {
+                            last_video_dest_path = Some(pb.clone());
+                        }
+                        last_dest_path = Some(pb);
                     }
-                    last_dest_path = Some(pb);
                 }
             }
 
             if let Some((pct, sp, eta)) = parse_ytdlp_progress(&line) {
                 let speed = sp.as_deref().unwrap_or("-");
                 let eta_s = eta.as_deref().unwrap_or("-");
-                if let Some(st) = bridge_status {
-                    if let Ok(mut g) = st.lock() {
-                        g.stage = "İndiriliyor...".to_string();
-                        g.percent = pct;
-                        g.speed = speed.to_string();
-                        g.eta = eta_s.to_string();
-                    }
-                }
-                emit_progress(app, "download", "İndiriliyor...", pct, speed, eta_s);
-            } else if line.contains("[Merger]") {
-                if let Some(st) = bridge_status {
-                    if let Ok(mut g) = st.lock() {
-                        g.stage = "Video ve ses birleştiriliyor...".to_string();
-                        g.percent = 95.0;
-                    }
-                }
-                emit_progress(
+                update_job_progress(
                     app,
-                    "download",
+                    bridge,
+                    queue,
+                    job_id,
+                    "İndiriliyor...",
+                    pct,
+                    speed,
+                    eta_s,
+                    false,
+                );
+            } else if line.contains("[Merger]") {
+                update_job_progress(
+                    app,
+                    bridge,
+                    queue,
+                    job_id,
                     "Video ve ses birleştiriliyor...",
                     95.0,
                     "-",
                     "-",
+                    true,
                 );
             } else if line.contains("[ExtractAudio]") {
-                if let Some(st) = bridge_status {
-                    if let Ok(mut g) = st.lock() {
-                        g.stage = "MP3'e dönüştürülüyor...".to_string();
-                        g.percent = 99.0;
-                    }
-                }
-                emit_progress(
+                update_job_progress(
                     app,
-                    "download",
+                    bridge,
+                    queue,
+                    job_id,
                     "MP3'e dönüştürülüyor...",
-                    99.0,
+                    96.0,
                     "-",
                     "-",
+                    true,
+                );
+            } else if line.contains("[EmbedSubtitle]") || line.contains("[SubtitlesConvertor]") {
+                update_job_progress(
+                    app,
+                    bridge,
+                    queue,
+                    job_id,
+                    "Altyazı işleniyor...",
+                    96.0,
+                    "-",
+                    "-",
+                    true,
                 );
             }
         }
@@ -948,22 +1497,35 @@ fn run_download_local(
     let status = child
         .wait()
         .map_err(|e| format!("yt-dlp beklenirken hata: {}", e))?;
+    let _ = set_active_pid(queue, job_id, None);
     let err_text = err_handle.join().unwrap_or_default();
 
+    if is_job_cancelled(queue, job_id) {
+        let _ = fs::remove_file(&temp_gif_src);
+        append_log("INFO", &format!("[{}] (#{}) İptal edildi: {}", source, job_id, url));
+        return Err("İptal edildi.".to_string());
+    }
+
     if status.success() {
+        let mut extra_notes: Vec<String> = Vec::new();
+
         if is_gif {
-            if let Some(st) = bridge_status {
-                if let Ok(mut g) = st.lock() {
-                    g.stage = "GIF'e dönüştürülüyor...".to_string();
-                    g.percent = 95.0;
-                }
-            }
-            emit_progress(app, "download", "GIF'e dönüştürülüyor...", 95.0, "-", "-");
+            update_job_progress(
+                app,
+                bridge,
+                queue,
+                job_id,
+                "GIF'e dönüştürülüyor...",
+                95.0,
+                "-",
+                "-",
+                true,
+            );
 
             let gif_out = out_dir.join(format!("BazenDeVideo_{}.gif", ts));
-            let scale_w = if quality == "480" {
+            let scale_w = if opts.quality == "480" {
                 "480"
-            } else if quality == "720" {
+            } else if opts.quality == "720" {
                 "720"
             } else {
                 "min(720\\,iw)"
@@ -973,36 +1535,62 @@ fn run_download_local(
                 scale_w
             );
 
-            let ff_status = silent_cmd(&ffmpeg_path)
-                .args([
-                    "-y",
-                    "-i",
-                    &temp_gif_src.to_string_lossy(),
-                    "-vf",
-                    &vf,
-                    "-loop",
-                    "0",
-                    &gif_out.to_string_lossy(),
-                ])
-                .status();
+            let mut ff_cmd = silent_cmd(&ffmpeg_path);
+            ff_cmd.arg("-y");
+            if let Some(st) = trim_start {
+                ff_cmd.args(["-ss", &format_ffmpeg_secs(st)]);
+            }
+            ff_cmd.arg("-i").arg(&temp_gif_src);
+            if let Some(en) = trim_end {
+                let dur = match trim_start {
+                    Some(st) => (en - st).max(0.1),
+                    None => en.max(0.1),
+                };
+                ff_cmd.args(["-t", &format_ffmpeg_secs(dur)]);
+            }
+            ff_cmd.args(["-vf", &vf, "-loop", "0"]).arg(&gif_out);
 
+            let ff_res = run_ffmpeg_cancellable(ff_cmd, queue, job_id);
             let _ = fs::remove_file(&temp_gif_src);
 
-            match ff_status {
-                Ok(s) if s.success() && gif_out.exists() => {
-                    let ok_msg = format!("GIF hazır! Klasör: {}", out_dir.display());
-                    append_log("INFO", &format!("[{}] GIF başarılı: {}", source, url));
-                    set_bridge_ok(bridge_status, &ok_msg);
+            match ff_res {
+                Ok((true, _)) if gif_out.exists() => {
+                    let note = if has_trim { " (kırpıldı)" } else { "" };
+                    let ok_msg = format!("GIF hazır!{} Klasör: {}", note, out_dir.display());
+                    append_log("INFO", &format!("[{}] (#{}) GIF başarılı: {}", source, job_id, url));
                     emit_progress(app, "download", "Tamamlandı!", 100.0, "-", "0s");
                     return Ok(ok_msg);
+                }
+                Err(e) if e == "İptal edildi." => {
+                    let _ = fs::remove_file(&gif_out);
+                    return Err(e);
                 }
                 _ => {
                     let _ = fs::remove_file(&gif_out);
                     let err_msg = "FFmpeg GIF dönüştürme başarısız oldu.".to_string();
-                    append_log("ERROR", &format!("[{}] {}", source, err_msg));
-                    set_bridge_error(bridge_status, &err_msg);
+                    append_log("ERROR", &format!("[{}] (#{}) {}", source, job_id, err_msg));
                     return Err(err_msg);
                 }
+            }
+        }
+
+        if fmt_norm == "audio" && has_trim {
+            if let Some(audio_path) = last_audio_dest_path
+                .filter(|p| p.exists())
+                .or_else(|| last_dest_path.clone().filter(|p| p.exists()))
+            {
+                trim_audio_file(
+                    app,
+                    bridge,
+                    queue,
+                    job_id,
+                    &ffmpeg_path,
+                    &audio_path,
+                    mp3_bitrate,
+                    trim_start,
+                    trim_end,
+                )?;
+                extra_notes.push("kırpıldı".to_string());
             }
         }
 
@@ -1019,8 +1607,13 @@ fn run_download_local(
                 })
             });
 
-        let mut extra_note = String::new();
         if fmt_norm == "video" {
+            if sub_mode == "file" && !sub_lang.is_empty() {
+                extra_notes.push(format!("altyazı: {}.srt", sub_lang));
+            } else if sub_mode == "embed" && !sub_lang.is_empty() {
+                extra_notes.push(format!("altyazı gömüldü: {}", sub_lang));
+            }
+
             if let Some(ref downloaded_path) = resolved_downloaded {
                 let ext = downloaded_path
                     .extension()
@@ -1036,13 +1629,13 @@ fn run_download_local(
                     append_log(
                         "ERROR",
                         &format!(
-                            "[{}] Ses uzantısı yakalandı ({}): {}",
+                            "[{}] (#{}) Ses uzantısı yakalandı ({}): {}",
                             source,
+                            job_id,
                             downloaded_path.display(),
                             url
                         ),
                     );
-                    set_bridge_error(bridge_status, &err_msg);
                     return Err(err_msg);
                 }
 
@@ -1053,12 +1646,12 @@ fn run_download_local(
                         append_log(
                             "ERROR",
                             &format!(
-                                "[{}] ffprobe görüntü akışı bulamadı: {}",
+                                "[{}] (#{}) ffprobe görüntü akışı bulamadı: {}",
                                 source,
+                                job_id,
                                 downloaded_path.display()
                             ),
                         );
-                        set_bridge_error(bridge_status, &err_msg);
                         return Err(err_msg);
                     }
                     Some(ref meta) => {
@@ -1072,98 +1665,103 @@ fn run_download_local(
                         };
                         let ext_ok = ext == "mp4";
 
-                        if video_ok && audio_ok && ext_ok {
+                        if video_ok && audio_ok && ext_ok && !has_trim {
                             append_log(
                                 "INFO",
                                 &format!(
-                                    "[{}] Dosya doğrulandı: video={}/{} {}x{} ses={} path={}",
+                                    "[{}] (#{}) Dosya doğrulandı: video={}/{} {}x{} ses={} altyazi={} path={}",
                                     source,
+                                    job_id,
                                     meta.vcodec,
                                     meta.pix_fmt,
                                     meta.width,
                                     meta.height,
                                     meta.acodec.as_deref().unwrap_or("yok"),
+                                    meta.has_subs,
                                     downloaded_path.display()
                                 ),
                             );
                         } else {
-                            append_log(
-                                "WARN",
-                                &format!(
-                                    "[{}] Uyumsuz akış algılandı: video={}/{} {}x{} ses={} ext={} path={}",
-                                    source,
-                                    meta.vcodec,
-                                    meta.pix_fmt,
-                                    meta.width,
-                                    meta.height,
-                                    meta.acodec.as_deref().unwrap_or("yok"),
-                                    ext,
-                                    downloaded_path.display()
-                                ),
-                            );
-
-                            let can_transcode_video = short_side > 0 && short_side <= 1080;
-                            if has_ffmpeg && (video_ok || can_transcode_video) {
-                                match transcode_to_h264(
+                            let can_transcode_video = has_trim || (short_side > 0 && short_side <= 1080);
+                            if has_ffmpeg && (has_trim || video_ok || can_transcode_video) {
+                                match transcode_or_trim_video(
                                     app,
-                                    bridge_status,
+                                    bridge,
+                                    queue,
+                                    job_id,
                                     &ffmpeg_path,
                                     downloaded_path,
                                     video_ok,
                                     audio_ok,
                                     has_audio,
+                                    meta.has_subs,
+                                    trim_start,
+                                    trim_end,
                                 ) {
                                     Ok(new_path) => {
                                         append_log(
                                             "INFO",
                                             &format!(
-                                                "[{}] MP4/H.264 uyumlu hale getirildi: {}",
+                                                "[{}] (#{}) Video işlendi: {}",
                                                 source,
+                                                job_id,
                                                 new_path.display()
                                             ),
                                         );
-                                        if !video_ok && !audio_ok {
-                                            extra_note = format!(" ({} → H.264/AAC'ye çevrildi)", meta.vcodec);
-                                        } else if !video_ok {
-                                            extra_note = format!(
-                                                " ({}/{} → H.264 yuv420p'ye çevrildi)",
-                                                meta.vcodec,
-                                                if meta.pix_fmt.is_empty() { "?" } else { &meta.pix_fmt }
-                                            );
+                                        if has_trim {
+                                            extra_notes.push("kırpıldı".to_string());
+                                        }
+                                        if !video_ok {
+                                            extra_notes.push(format!("{} → H.264", meta.vcodec));
                                         } else if !audio_ok {
-                                            extra_note = format!(
-                                                " (ses {} → AAC'ye çevrildi)",
+                                            extra_notes.push(format!(
+                                                "ses {} → AAC",
                                                 meta.acodec.as_deref().unwrap_or("?")
-                                            );
-                                        } else {
-                                            extra_note = " (MP4 kapsayıcıya alındı)".to_string();
+                                            ));
+                                        } else if !ext_ok {
+                                            extra_notes.push("MP4 kapsayıcı".to_string());
                                         }
                                     }
+                                    Err(e) if e == "İptal edildi." => return Err(e),
                                     Err(e) => {
-                                        append_log("WARN", &format!("[{}] {}", source, e));
-                                        extra_note = format!(
-                                            " (kodek: {} — siyah açılırsa VLC ile aç)",
+                                        append_log("WARN", &format!("[{}] (#{}) {}", source, job_id, e));
+                                        if has_trim {
+                                            return Err(e);
+                                        }
+                                        extra_notes.push(format!(
+                                            "kodek: {} — siyah açılırsa VLC ile aç",
                                             meta.vcodec
-                                        );
+                                        ));
                                     }
                                 }
                             } else {
-                                extra_note = format!(
-                                    " (kodek: {} {}p — görüntü gelmezse 1080p seç veya VLC ile aç)",
+                                extra_notes.push(format!(
+                                    "kodek: {} {}p — görüntü gelmezse 1080p seç veya VLC ile aç",
                                     meta.vcodec, short_side
-                                );
+                                ));
                             }
                         }
                     }
                     None => {
-                        append_log(
-                            "INFO",
-                            &format!(
-                                "[{}] ffprobe yok/çalışmadı, doğrulama atlandı: {}",
-                                source,
-                                downloaded_path.display()
-                            ),
-                        );
+                        if has_trim && has_ffmpeg {
+                            match transcode_or_trim_video(
+                                app,
+                                bridge,
+                                queue,
+                                job_id,
+                                &ffmpeg_path,
+                                downloaded_path,
+                                false,
+                                false,
+                                true,
+                                false,
+                                trim_start,
+                                trim_end,
+                            ) {
+                                Ok(_) => extra_notes.push("kırpıldı".to_string()),
+                                Err(e) => return Err(e),
+                            }
+                        }
                     }
                 }
             }
@@ -1174,9 +1772,13 @@ fn run_download_local(
         } else {
             "Video (MP4)"
         };
-        let ok_msg = format!("{} indirildi!{} Klasör: {}", label, extra_note, out_dir.display());
-        append_log("INFO", &format!("[{}] İndirme başarılı ({}): {}", source, fmt_norm, url));
-        set_bridge_ok(bridge_status, &ok_msg);
+        let suffix = if extra_notes.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", extra_notes.join(", "))
+        };
+        let ok_msg = format!("{} indirildi!{} Klasör: {}", label, suffix, out_dir.display());
+        append_log("INFO", &format!("[{}] (#{}) İndirme başarılı ({}): {}", source, job_id, fmt_norm, url));
         emit_progress(app, "download", "Tamamlandı!", 100.0, "-", "0s");
         Ok(ok_msg)
     } else {
@@ -1188,11 +1790,244 @@ fn run_download_local(
         };
         append_log(
             "ERROR",
-            &format!("[{}] İndirme hatası ({}): {}", source, url, err_msg.trim()),
+            &format!("[{}] (#{}) İndirme hatası ({}): {}", source, job_id, url, err_msg.trim()),
         );
-        set_bridge_error(bridge_status, &err_msg);
         Err(err_msg)
     }
+}
+
+fn enqueue_job(
+    app: &AppHandle,
+    queue: &SharedQueue,
+    bridge: &SharedBridgeStatus,
+    opts: DownloadOptions,
+    with_waiter: bool,
+) -> Result<(QueueItem, Option<mpsc::Receiver<Result<String, String>>>), String> {
+    let raw_url = opts.url.trim();
+    if raw_url.is_empty() {
+        return Err("Lütfen bir video linki yapıştır.".to_string());
+    }
+    if is_invalid_ig_collection_url(raw_url) {
+        return Err("Geçersiz Instagram Reels sayfa/ses linki yakalandı. Videonun kendi linkiyle (/reel/KOD/) tekrar dene.".to_string());
+    }
+    resolve_trim_bounds(&opts.trim_start, &opts.trim_end)?;
+
+    let (item, snapshot, queue_len, rx_opt) = {
+        let mut q = queue
+            .inner
+            .lock()
+            .map_err(|_| "Kuyruk kilidi alınamadı.".to_string())?;
+        let id = q.next_id;
+        q.next_id += 1;
+
+        let item = QueueItem {
+            id,
+            url: normalize_instagram_url(raw_url),
+            title: if opts.title.trim().is_empty() {
+                raw_url.to_string()
+            } else {
+                opts.title.trim().to_string()
+            },
+            thumbnail: opts.thumbnail.trim().to_string(),
+            format: normalize_format(&opts.format),
+            quality: opts.quality.clone(),
+            fps: opts.fps.clone(),
+            bitrate: opts.bitrate.clone(),
+            trim_start: opts.trim_start.trim().to_string(),
+            trim_end: opts.trim_end.trim().to_string(),
+            sub_lang: sanitize_sub_lang(&opts.sub_lang),
+            sub_mode: normalize_sub_mode(&opts.sub_mode),
+            sub_auto: opts.sub_auto,
+            source: opts.source.clone(),
+            status: "queued".to_string(),
+            stage: "Sırada".to_string(),
+            percent: 0.0,
+            speed: "-".to_string(),
+            eta: "-".to_string(),
+            message: String::new(),
+            error: String::new(),
+            created_at: now_secs(),
+        };
+
+        let rx_opt = if with_waiter {
+            let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(1);
+            q.waiters.insert(id, tx);
+            Some(rx)
+        } else {
+            None
+        };
+
+        q.items.push(item.clone());
+        q.pending.push_back(id);
+        q.jobs.insert(id, opts);
+        let q_len = q.pending.len();
+        let snap = q.items.clone();
+        (item, snap, q_len, rx_opt)
+    };
+
+    if let Ok(mut b) = bridge.lock() {
+        b.queue_len = queue_len;
+    }
+    emit_queue_snapshot(app, &snapshot);
+    queue.cvar.notify_one();
+
+    Ok((item, rx_opt))
+}
+
+fn start_queue_worker(app: AppHandle, bridge: SharedBridgeStatus, queue: SharedQueue) {
+    std::thread::spawn(move || loop {
+        let (job_id, opts, waiter, snap_start, q_len_start) = {
+            let mut q = match queue.inner.lock() {
+                Ok(g) => g,
+                Err(_) => break,
+            };
+            while q.pending.is_empty() {
+                q = match queue.cvar.wait(q) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+            let Some(id) = q.pending.pop_front() else {
+                continue;
+            };
+            let Some(opts) = q.jobs.remove(&id) else {
+                continue;
+            };
+            let still_queued = q
+                .items
+                .iter()
+                .any(|it| it.id == id && it.status == "queued");
+            if !still_queued {
+                continue;
+            }
+            if let Some(it) = q.items.iter_mut().find(|it| it.id == id) {
+                it.status = "active".to_string();
+                it.stage = "Başlatılıyor...".to_string();
+                it.percent = 0.0;
+                it.speed = "-".to_string();
+                it.eta = "-".to_string();
+                it.error.clear();
+                it.message.clear();
+            }
+            q.active_id = Some(id);
+            q.active_pid = None;
+            q.cancel_requested_id = None;
+            let waiter = q.waiters.remove(&id);
+            let q_len = q.pending.len();
+            let snap = q.items.clone();
+            (id, opts, waiter, snap, q_len)
+        };
+
+        if let Ok(mut b) = bridge.lock() {
+            b.active = true;
+            b.active_id = Some(job_id);
+            b.queue_len = q_len_start;
+            b.stage = "Başlatılıyor...".to_string();
+            b.percent = 0.0;
+            b.speed = "-".to_string();
+            b.eta = "-".to_string();
+            b.last_ok = false;
+            b.last_msg.clear();
+            b.last_error.clear();
+        }
+        emit_queue_snapshot(&app, &snap_start);
+
+        let result = run_download_local(&app, &bridge, &queue, job_id, &opts);
+
+        let (snap_end, q_len_end, final_res) = {
+            let mut q = match queue.inner.lock() {
+                Ok(g) => g,
+                Err(_) => break,
+            };
+            let was_cancelled = q.cancel_requested_id == Some(job_id);
+            q.active_id = None;
+            q.active_pid = None;
+            q.cancel_requested_id = None;
+
+            let final_res = if was_cancelled {
+                Err("İptal edildi.".to_string())
+            } else {
+                result
+            };
+
+            if let Some(it) = q.items.iter_mut().find(|it| it.id == job_id) {
+                it.speed = "-".to_string();
+                match &final_res {
+                    Ok(msg) => {
+                        it.status = "done".to_string();
+                        it.stage = "Tamamlandı!".to_string();
+                        it.percent = 100.0;
+                        it.eta = "0s".to_string();
+                        it.message = msg.clone();
+                        it.error.clear();
+                    }
+                    Err(err) => {
+                        it.status = if was_cancelled {
+                            "cancelled".to_string()
+                        } else {
+                            "error".to_string()
+                        };
+                        it.stage = if was_cancelled {
+                            "İptal edildi".to_string()
+                        } else {
+                            "Hata".to_string()
+                        };
+                        it.eta = "-".to_string();
+                        it.error = err.clone();
+                    }
+                }
+            }
+
+            // Eski tamamlanmış kayıtları sınırla
+            let finished_count = q
+                .items
+                .iter()
+                .filter(|it| matches!(it.status.as_str(), "done" | "error" | "cancelled"))
+                .count();
+            if finished_count > MAX_FINISHED_QUEUE_ITEMS {
+                let mut to_remove = finished_count - MAX_FINISHED_QUEUE_ITEMS;
+                q.items.retain(|it| {
+                    if to_remove > 0
+                        && matches!(it.status.as_str(), "done" | "error" | "cancelled")
+                    {
+                        to_remove -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+
+            let q_len = q.pending.len();
+            let snap = q.items.clone();
+            (snap, q_len, final_res)
+        };
+
+        if let Ok(mut b) = bridge.lock() {
+            b.active = false;
+            b.active_id = None;
+            b.queue_len = q_len_end;
+            match &final_res {
+                Ok(msg) => {
+                    b.stage = "Tamamlandı!".to_string();
+                    b.percent = 100.0;
+                    b.last_ok = true;
+                    b.last_msg = msg.clone();
+                    b.last_error.clear();
+                }
+                Err(err) => {
+                    b.stage = "Hata".to_string();
+                    b.last_ok = false;
+                    b.last_error = err.clone();
+                }
+            }
+        }
+
+        emit_queue_snapshot(&app, &snap_end);
+        if let Some(tx) = waiter {
+            let _ = tx.send(final_res);
+        }
+    });
 }
 
 fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
@@ -1204,7 +2039,7 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
     let _ = stream.flush();
 }
 
-fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus) {
+fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus, queue: SharedQueue) {
     std::thread::spawn(move || {
         let listener = match TcpListener::bind(BRIDGE_ADDR) {
             Ok(l) => l,
@@ -1217,6 +2052,7 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus) {
         for stream in listener.incoming().flatten() {
             let app_c = app.clone();
             let status_c = status.clone();
+            let queue_c = queue.clone();
             std::thread::spawn(move || {
                 let mut stream = stream;
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
@@ -1267,6 +2103,16 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus) {
                     return;
                 }
 
+                if method == "GET" && path == "/api/queue" {
+                    let body = queue_c
+                        .inner
+                        .lock()
+                        .map(|g| serde_json::to_string(&g.items).unwrap_or_else(|_| "[]".to_string()))
+                        .unwrap_or_else(|_| "[]".to_string());
+                    write_http_response(&mut stream, "200 OK", "application/json", &body);
+                    return;
+                }
+
                 if method == "POST" && path == "/api/download" {
                     let content_length: usize = header_str
                         .lines()
@@ -1304,50 +2150,38 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus) {
                         }
                     };
 
-                    if req.url.trim().is_empty() {
-                        write_http_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "application/json",
-                            r#"{"error":"Video linki boş."}"#,
-                        );
-                        return;
-                    }
+                    let opts = DownloadOptions {
+                        url: req.url,
+                        title: req.title.unwrap_or_default(),
+                        thumbnail: req.thumbnail.unwrap_or_default(),
+                        format: req.format,
+                        quality: req.quality,
+                        fps: req.fps,
+                        bitrate: req.bitrate,
+                        trim_start: req.trim_start.unwrap_or_default(),
+                        trim_end: req.trim_end.unwrap_or_default(),
+                        sub_lang: req.sub_lang.unwrap_or_default(),
+                        sub_mode: req.sub_mode.unwrap_or_else(|| "none".to_string()),
+                        sub_auto: req.sub_auto.unwrap_or(false),
+                        source: req.source,
+                    };
 
-                    if let Ok(g) = status_c.lock() {
-                        if g.active {
-                            write_http_response(
-                                &mut stream,
-                                "409 Conflict",
-                                "application/json",
-                                r#"{"error":"Şu an devam eden bir indirme var, bitmesini bekle."}"#,
-                            );
-                            return;
+                    match enqueue_job(&app_c, &queue_c, &status_c, opts, false) {
+                        Ok((item, _)) => {
+                            let body = serde_json::json!({
+                                "ok": true,
+                                "queued": true,
+                                "queue_id": item.id,
+                                "message": "Kuyruğa eklendi."
+                            })
+                            .to_string();
+                            write_http_response(&mut stream, "200 OK", "application/json", &body);
+                        }
+                        Err(e) => {
+                            let body = serde_json::json!({ "error": e }).to_string();
+                            write_http_response(&mut stream, "400 Bad Request", "application/json", &body);
                         }
                     }
-
-                    let app_dl = app_c.clone();
-                    let status_dl = status_c.clone();
-                    let req_source = req.source.clone();
-                    std::thread::spawn(move || {
-                        let _ = run_download_local(
-                            &app_dl,
-                            Some(&status_dl),
-                            &req_source,
-                            req.url,
-                            req.format,
-                            req.quality,
-                            req.fps,
-                            req.bitrate,
-                        );
-                    });
-
-                    write_http_response(
-                        &mut stream,
-                        "200 OK",
-                        "application/json",
-                        r#"{"ok":true,"message":"İndirme başlatıldı."}"#,
-                    );
                     return;
                 }
 
@@ -1360,6 +2194,363 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus) {
             });
         }
     });
+}
+
+fn bucket_resolution(short_side: u32) -> Option<u32> {
+    if short_side >= 2000 {
+        Some(2160)
+    } else if short_side >= 1300 {
+        Some(1440)
+    } else if short_side >= 900 {
+        Some(1080)
+    } else if short_side >= 600 {
+        Some(720)
+    } else if short_side >= 420 {
+        Some(480)
+    } else if short_side >= 300 {
+        Some(360)
+    } else if short_side >= 140 {
+        Some(240)
+    } else {
+        None
+    }
+}
+
+fn is_common_auto_sub_lang(code: &str) -> bool {
+    let lc = code.to_ascii_lowercase();
+    if lc.ends_with("-orig") {
+        return true;
+    }
+    matches!(
+        lc.as_str(),
+        "tr" | "en" | "de" | "fr" | "es" | "ru" | "ja" | "ko" | "ar" | "it" | "pt"
+    ) || lc.starts_with("tr-")
+        || lc.starts_with("en-")
+}
+
+fn extract_sub_name(val: &serde_json::Value, lang: &str) -> String {
+    if let Some(arr) = val.as_array() {
+        for item in arr {
+            if let Some(name) = item.get("name").and_then(|x| x.as_str()) {
+                if !name.trim().is_empty() {
+                    return name.trim().to_string();
+                }
+            }
+        }
+    }
+    lang.to_string()
+}
+
+fn sub_sort_key(opt: &SubtitleOption) -> (u8, u8, String) {
+    let auto_rank = if opt.is_auto { 1 } else { 0 };
+    let lc = opt.lang.to_ascii_lowercase();
+    let lang_rank = if lc == "tr" || lc.starts_with("tr-") {
+        0
+    } else if lc == "en" || lc.starts_with("en-") {
+        1
+    } else {
+        2
+    };
+    (auto_rank, lang_rank, lc)
+}
+
+#[tauri::command]
+async fn fetch_video_info(url: String) -> Result<VideoPreview, String> {
+    let raw_url = url.trim().to_string();
+    if raw_url.is_empty() {
+        return Err("Önizleme için bir video linki gir.".to_string());
+    }
+    if is_invalid_ig_collection_url(&raw_url) {
+        return Err("Geçersiz Instagram Reels sayfa/ses linki. Videonun kendi linkini (/reel/KOD/) kullan.".to_string());
+    }
+    let norm_url = normalize_instagram_url(&raw_url);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = find_tool_dir().ok_or_else(|| {
+            "Gerekli araçlar bulunamadı. 'Ayarlar & Kurulum' sekmesinden araçları kur.".to_string()
+        })?;
+        let ytdlp_path = dir.join("yt-dlp.exe");
+        let deno_opt = find_deno_path(&dir);
+        let cookies_opt = find_cookies_file();
+
+        let mut cmd = silent_cmd(&ytdlp_path);
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{};{}", dir.display(), old_path));
+        cmd.env("PYTHONIOENCODING", "utf-8");
+        cmd.args([
+            "--dump-single-json",
+            "--no-download",
+            "--no-playlist",
+            "--no-warnings",
+        ]);
+        if let Some(ref deno_path) = deno_opt {
+            cmd.args(["--js-runtimes", &format!("deno:{}", deno_path.display())]);
+        }
+        if let Some(ref cookies_path) = cookies_opt {
+            cmd.arg("--cookies").arg(cookies_path);
+        }
+        cmd.arg(&norm_url);
+
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Bilgi alınamadı: {}", e))?;
+
+        if !output.status.success() {
+            let err_s = String::from_utf8_lossy(&output.stderr);
+            let tail = tail_utf8(&err_s, 300);
+            append_log("WARN", &format!("[onizleme] Hata ({}): {}", norm_url, tail));
+            return Err(if tail.is_empty() {
+                "Video bilgisi alınamadı.".to_string()
+            } else {
+                format!("Video bilgisi alınamadı: {}", tail)
+            });
+        }
+
+        let v: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "Video bilgisi ayrıştırılamadı.".to_string())?;
+
+        let title = v
+            .get("title")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Başlıksız Video")
+            .to_string();
+        let uploader = v
+            .get("uploader")
+            .and_then(|x| x.as_str())
+            .or_else(|| v.get("channel").and_then(|x| x.as_str()))
+            .or_else(|| v.get("extractor_key").and_then(|x| x.as_str()))
+            .unwrap_or("")
+            .to_string();
+        let platform = v
+            .get("extractor_key")
+            .and_then(|x| x.as_str())
+            .or_else(|| v.get("extractor").and_then(|x| x.as_str()))
+            .unwrap_or("")
+            .to_string();
+        let duration = v
+            .get("duration")
+            .and_then(|x| x.as_f64())
+            .map(|d| d.max(0.0).round() as u64)
+            .unwrap_or(0);
+        let is_live = v.get("is_live").and_then(|x| x.as_bool()).unwrap_or(false);
+
+        let thumbnail = v
+            .get("thumbnail")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                v.get("thumbnails")
+                    .and_then(|x| x.as_array())
+                    .and_then(|arr| {
+                        arr.iter()
+                            .rev()
+                            .find_map(|t| t.get("url").and_then(|u| u.as_str()).map(|s| s.to_string()))
+                    })
+            })
+            .unwrap_or_default();
+
+        let mut q_set: BTreeSet<u32> = BTreeSet::new();
+        if let Some(formats) = v.get("formats").and_then(|x| x.as_array()) {
+            for f in formats {
+                let vcodec = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");
+                if vcodec == "none" {
+                    continue;
+                }
+                let w = f.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                let h = f.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                let short = match (w, h) {
+                    (0, hh) => hh,
+                    (ww, 0) => ww,
+                    (ww, hh) => ww.min(hh),
+                };
+                if let Some(bucket) = bucket_resolution(short) {
+                    q_set.insert(bucket);
+                }
+            }
+        }
+        let qualities: Vec<u32> = q_set.into_iter().rev().collect();
+
+        let mut manual_langs: BTreeSet<String> = BTreeSet::new();
+        let mut subtitles: Vec<SubtitleOption> = Vec::new();
+        if let Some(obj) = v.get("subtitles").and_then(|x| x.as_object()) {
+            for (lang, val) in obj {
+                if lang == "live_chat" {
+                    continue;
+                }
+                manual_langs.insert(lang.clone());
+                subtitles.push(SubtitleOption {
+                    lang: lang.clone(),
+                    name: extract_sub_name(val, lang),
+                    is_auto: false,
+                });
+            }
+        }
+        if let Some(obj) = v.get("automatic_captions").and_then(|x| x.as_object()) {
+            for (lang, val) in obj {
+                if lang == "live_chat" || manual_langs.contains(lang) || !is_common_auto_sub_lang(lang) {
+                    continue;
+                }
+                subtitles.push(SubtitleOption {
+                    lang: lang.clone(),
+                    name: extract_sub_name(val, lang),
+                    is_auto: true,
+                });
+            }
+        }
+        subtitles.sort_by_key(sub_sort_key);
+        subtitles.truncate(40);
+
+        Ok(VideoPreview {
+            url: norm_url,
+            title,
+            uploader,
+            platform,
+            duration,
+            thumbnail,
+            is_live,
+            qualities,
+            subtitles,
+        })
+    })
+    .await
+    .map_err(|e| format!("Önizleme görevi hatası: {}", e))?
+}
+
+#[tauri::command]
+fn enqueue_download(
+    app: AppHandle,
+    queue: State<'_, SharedQueue>,
+    bridge: State<'_, SharedBridgeStatus>,
+    req: EnqueueReq,
+) -> Result<QueueItem, String> {
+    let opts = DownloadOptions {
+        url: req.url,
+        title: req.title.unwrap_or_default(),
+        thumbnail: req.thumbnail.unwrap_or_default(),
+        format: req.format,
+        quality: req.quality,
+        fps: req.fps,
+        bitrate: req.bitrate,
+        trim_start: req.trim_start.unwrap_or_default(),
+        trim_end: req.trim_end.unwrap_or_default(),
+        sub_lang: req.sub_lang.unwrap_or_default(),
+        sub_mode: req.sub_mode.unwrap_or_else(|| "none".to_string()),
+        sub_auto: req.sub_auto.unwrap_or(false),
+        source: req.source.unwrap_or_else(|| "uygulama".to_string()),
+    };
+    let (item, _) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, false)?;
+    Ok(item)
+}
+
+#[tauri::command]
+fn get_queue(queue: State<'_, SharedQueue>) -> Vec<QueueItem> {
+    queue
+        .inner
+        .lock()
+        .map(|g| g.items.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn cancel_queue_item(
+    app: AppHandle,
+    queue: State<'_, SharedQueue>,
+    bridge: State<'_, SharedBridgeStatus>,
+    id: u64,
+) -> Result<String, String> {
+    enum CancelAction {
+        KillActive(u32),
+        RemovedQueued(Option<SyncSender<Result<String, String>>>, usize),
+        NotFound,
+    }
+
+    let (action, snap) = {
+        let mut q = queue
+            .inner
+            .lock()
+            .map_err(|_| "Kuyruk kilidi alınamadı.".to_string())?;
+        if q.active_id == Some(id) {
+            q.cancel_requested_id = Some(id);
+            if let Some(it) = q.items.iter_mut().find(|it| it.id == id) {
+                it.stage = "İptal ediliyor...".to_string();
+            }
+            let pid = q.active_pid.unwrap_or(0);
+            (CancelAction::KillActive(pid), Some(q.items.clone()))
+        } else if q.items.iter().any(|it| it.id == id && it.status == "queued") {
+            q.pending.retain(|&x| x != id);
+            q.jobs.remove(&id);
+            let waiter = q.waiters.remove(&id);
+            if let Some(it) = q.items.iter_mut().find(|it| it.id == id) {
+                it.status = "cancelled".to_string();
+                it.stage = "İptal edildi".to_string();
+                it.error = "İptal edildi.".to_string();
+                it.speed = "-".to_string();
+                it.eta = "-".to_string();
+            }
+            let q_len = q.pending.len();
+            (CancelAction::RemovedQueued(waiter, q_len), Some(q.items.clone()))
+        } else {
+            (CancelAction::NotFound, None)
+        }
+    };
+
+    if let Some(items) = snap {
+        emit_queue_snapshot(&app, &items);
+    }
+
+    match action {
+        CancelAction::KillActive(pid) => {
+            if pid > 0 {
+                kill_process_tree(pid);
+            }
+            Ok("Aktif indirme iptal ediliyor...".to_string())
+        }
+        CancelAction::RemovedQueued(waiter, q_len) => {
+            if let Ok(mut b) = bridge.lock() {
+                b.queue_len = q_len;
+            }
+            if let Some(tx) = waiter {
+                let _ = tx.send(Err("İptal edildi.".to_string()));
+            }
+            Ok("Kuyruktan iptal edildi.".to_string())
+        }
+        CancelAction::NotFound => Err("İptal edilecek öğe bulunamadı.".to_string()),
+    }
+}
+
+#[tauri::command]
+fn remove_queue_item(app: AppHandle, queue: State<'_, SharedQueue>, id: u64) -> Result<(), String> {
+    let snap = {
+        let mut q = queue
+            .inner
+            .lock()
+            .map_err(|_| "Kuyruk kilidi alınamadı.".to_string())?;
+        if q.active_id == Some(id) {
+            return Err("Aktif indirmeyi önce iptal et.".to_string());
+        }
+        q.pending.retain(|&x| x != id);
+        q.jobs.remove(&id);
+        q.items.retain(|it| it.id != id);
+        q.items.clone()
+    };
+    emit_queue_snapshot(&app, &snap);
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_finished_queue(app: AppHandle, queue: State<'_, SharedQueue>) {
+    let snap = {
+        if let Ok(mut q) = queue.inner.lock() {
+            q.items
+                .retain(|it| !matches!(it.status.as_str(), "done" | "error" | "cancelled"));
+            Some(q.items.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(items) = snap {
+        emit_queue_snapshot(&app, &items);
+    }
 }
 
 #[tauri::command]
@@ -1615,7 +2806,6 @@ async fn install_local_ytdlp(app: AppHandle, include_deno: Option<bool>) -> Resu
     fs::create_dir_all(&bin).map_err(|e| format!("Klasör oluşturulamadı: {}", e))?;
 
     if !bundled_ok {
-        // 1. yt-dlp.exe
         let yt_target = bin.join("yt-dlp.exe");
         if !yt_target.exists() {
             emit_progress(&app, "install", "yt-dlp.exe indiriliyor...", 15.0, "-", "-");
@@ -1634,7 +2824,6 @@ async fn install_local_ytdlp(app: AppHandle, include_deno: Option<bool>) -> Resu
             }
         }
 
-        // 2. ffmpeg.exe + ffprobe.exe
         let ff_target = bin.join("ffmpeg.exe");
         let fp_target = bin.join("ffprobe.exe");
         if !ff_target.exists() || !fp_target.exists() {
@@ -1679,7 +2868,6 @@ async fn install_local_ytdlp(app: AppHandle, include_deno: Option<bool>) -> Resu
         }
     }
 
-    // 3. deno.exe (opsiyonel)
     let deno_target = bin.join("deno.exe");
     if want_deno && !deno_target.exists() && !deno_already {
         emit_progress(&app, "install", "deno.exe indiriliyor...", 40.0, "-", "-");
@@ -1740,13 +2928,43 @@ async fn update_local_ytdlp() -> Result<String, String> {
 #[tauri::command]
 async fn download_local(
     app: AppHandle,
+    queue: State<'_, SharedQueue>,
+    bridge: State<'_, SharedBridgeStatus>,
     url: String,
     format: String,
     quality: String,
     fps: String,
     bitrate: String,
+    trim_start: Option<String>,
+    trim_end: Option<String>,
+    sub_lang: Option<String>,
+    sub_mode: Option<String>,
+    sub_auto: Option<bool>,
+    title: Option<String>,
+    thumbnail: Option<String>,
 ) -> Result<String, String> {
-    run_download_local(&app, None, "uygulama", url, format, quality, fps, bitrate)
+    let opts = DownloadOptions {
+        url,
+        title: title.unwrap_or_default(),
+        thumbnail: thumbnail.unwrap_or_default(),
+        format,
+        quality,
+        fps,
+        bitrate,
+        trim_start: trim_start.unwrap_or_default(),
+        trim_end: trim_end.unwrap_or_default(),
+        sub_lang: sub_lang.unwrap_or_default(),
+        sub_mode: sub_mode.unwrap_or_else(|| "none".to_string()),
+        sub_auto: sub_auto.unwrap_or(false),
+        source: "uygulama".to_string(),
+    };
+    let (_item, rx_opt) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, true)?;
+    let rx = rx_opt.ok_or_else(|| "İç kuyruk hatası.".to_string())?;
+    let res = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| format!("Kuyruk beklenirken hata: {}", e))?
+        .map_err(|_| "İndirme görevi sonlandı.".to_string())?;
+    res
 }
 
 #[tauri::command]
@@ -1833,7 +3051,6 @@ fn prepare_extension() -> Result<String, String> {
 }
 
 fn main() {
-    // WebView2 siyah kutu / GPU compositor çizim hatalarını engelle
     if std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_err() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -1842,11 +3059,23 @@ fn main() {
     }
 
     let bridge_status: SharedBridgeStatus = Arc::new(Mutex::new(BridgeStatus::default()));
+    let queue_state: SharedQueue = Arc::new(QueueState {
+        inner: Mutex::new(QueueInner::new()),
+        cvar: Condvar::new(),
+    });
+
+    let b_worker = bridge_status.clone();
+    let q_worker = queue_state.clone();
+    let b_bridge = bridge_status.clone();
+    let q_bridge = queue_state.clone();
 
     tauri::Builder::default()
+        .manage(bridge_status)
+        .manage(queue_state)
         .setup(move |app| {
             append_log("INFO", &format!("Bazen De Video v{} başlatıldı.", CURRENT_VERSION));
-            start_local_bridge(app.handle().clone(), bridge_status.clone());
+            start_queue_worker(app.handle().clone(), b_worker, q_worker);
+            start_local_bridge(app.handle().clone(), b_bridge, q_bridge);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1856,6 +3085,12 @@ fn main() {
             install_update,
             install_local_ytdlp,
             update_local_ytdlp,
+            fetch_video_info,
+            enqueue_download,
+            get_queue,
+            cancel_queue_item,
+            remove_queue_item,
+            clear_finished_queue,
             download_local,
             open_downloads,
             prepare_extension,
