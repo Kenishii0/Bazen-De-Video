@@ -1,0 +1,383 @@
+// Bu blok, src\main.rs içindeki mevcut komutların yanına (veya modülüne) eklenecek sıkıştırma komutlarıdır.
+// Gerekli import'lar: std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, std::collections::HashMap, serde::Serialize
+
+use once_cell::sync::Lazy;
+
+static ACTIVE_COMPRESS_PROCS: Lazy<Mutex<HashMap<String, u32>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static CANCELLED_COMPRESS_JOBS: Lazy<Mutex<std::collections::HashSet<String>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
+
+#[derive(Serialize)]
+struct CompressResult {
+    output_path: String,
+    original_bytes: u64,
+    final_bytes: u64,
+    kept_original: bool,
+    message: String,
+}
+
+fn find_ffmpeg_exe(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            candidates.push(dir.join("resources").join("bin").join("ffmpeg.exe"));
+            candidates.push(dir.join("bin").join("ffmpeg.exe"));
+            candidates.push(dir.join("ffmpeg.exe"));
+        }
+    }
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("resources").join("bin").join("ffmpeg.exe"));
+        candidates.push(res_dir.join("bin").join("ffmpeg.exe"));
+        candidates.push(res_dir.join("ffmpeg.exe"));
+    }
+    candidates.push(PathBuf::from(r"C:\video_indirici_desktop\resources\bin\ffmpeg.exe"));
+
+    for p in candidates {
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    Err("ffmpeg.exe bulunamadı. Ayarlar -> Yerel Motor üzerinden kur.".to_string())
+}
+
+fn probe_duration_secs(ffmpeg: &PathBuf, input: &PathBuf) -> Option<f64> {
+    let out = silent_cmd(ffmpeg)
+        .args(["-i", &input.to_string_lossy(), "-hide_banner"])
+        .output()
+        .ok()?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(pos) = t.find("Duration:") {
+            let rest = &t[pos + 9..];
+            let dur_str = rest.split(',').next()?.trim();
+            let parts: Vec<&str> = dur_str.split(':').collect();
+            if parts.len() == 3 {
+                let h: f64 = parts[0].parse().ok()?;
+                let m: f64 = parts[1].parse().ok()?;
+                let s: f64 = parts[2].parse().ok()?;
+                let total = h * 3600.0 + m * 60.0 + s;
+                if total > 0.0 {
+                    return Some(total);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_ffmpeg_time_secs(line: &str) -> Option<f64> {
+    let idx = line.find("time=")?;
+    let rest = &line[idx + 5..];
+    let token = rest.split_whitespace().next()?;
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: f64 = parts[0].parse().ok()?;
+    let m: f64 = parts[1].parse().ok()?;
+    let s: f64 = parts[2].parse().ok()?;
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+fn run_ffmpeg_tracked(
+    app: &AppHandle,
+    job_id: &str,
+    ffmpeg: &PathBuf,
+    args: &[String],
+    pass_label: &str,
+    pct_start: f64,
+    pct_span: f64,
+    duration_secs: Option<f64>,
+) -> Result<(), String> {
+    {
+        let mut cancelled = CANCELLED_COMPRESS_JOBS.lock().unwrap();
+        if cancelled.contains(job_id) {
+            return Err("Sıkıştırma iptal edildi.".to_string());
+        }
+    }
+
+    let mut cmd = silent_cmd(ffmpeg);
+    cmd.args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ffmpeg başlatılamadı: {}", e))?;
+
+    let pid = child.id();
+    {
+        let mut map = ACTIVE_COMPRESS_PROCS.lock().unwrap();
+        map.insert(job_id.to_string(), pid);
+    }
+
+    let stderr = child.stderr.take();
+    let cancelled_flag = Arc::new(AtomicBool::new(false));
+    let job_id_owned = job_id.to_string();
+    let cancel_watch = cancelled_flag.clone();
+
+    let reader_handle = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        if let Some(err_pipe) = stderr {
+            let mut reader = BufReader::new(err_pipe);
+            let mut buf = Vec::new();
+            let mut line_str = String::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\r', &mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        line_str = String::from_utf8_lossy(&buf).to_string();
+                        for sub in line_str.split('\n') {
+                            if let Some(cur) = parse_ffmpeg_time_secs(sub) {
+                                if let Some(total) = duration_secs {
+                                    let ratio = (cur / total).clamp(0.0, 1.0);
+                                    let pct = pct_start + ratio * pct_span;
+                                    emit_progress(
+                                        app,
+                                        "compress",
+                                        &format!("Sıkıştırılıyor ({})...", pass_label),
+                                        pct,
+                                        "-",
+                                        "-",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        let _ = cancel_watch;
+    });
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("ffmpeg beklenirken hata: {}", e))?;
+    let _ = reader_handle.join();
+
+    {
+        let mut map = ACTIVE_COMPRESS_PROCS.lock().unwrap();
+        map.remove(job_id);
+    }
+
+    let was_cancelled = {
+        let mut set = CANCELLED_COMPRESS_JOBS.lock().unwrap();
+        set.remove(&job_id_owned)
+    };
+
+    if was_cancelled {
+        return Err("Sıkıştırma iptal edildi.".to_string());
+    }
+    if !status.success() {
+        return Err(format!("ffmpeg hata kodu döndürdü: {}", status));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_compression(job_id: String) -> Result<String, String> {
+    {
+        let mut set = CANCELLED_COMPRESS_JOBS.lock().unwrap();
+        set.insert(job_id.clone());
+    }
+    let pid_opt = {
+        let map = ACTIVE_COMPRESS_PROCS.lock().unwrap();
+        map.get(&job_id).copied()
+    };
+    if let Some(pid) = pid_opt {
+        let _ = silent_cmd("taskkill.exe")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+    Ok("İptal isteği gönderildi.".to_string())
+}
+
+#[tauri::command]
+async fn compress_video_file(
+    app: AppHandle,
+    job_id: String,
+    input_path: String,
+    mode: String,        // "crf" | "target_mb"
+    crf: Option<u8>,       // 23, 28, 32
+    target_mb: Option<f64>,
+    keep_original: bool,
+) -> Result<CompressResult, String> {
+    let src = PathBuf::from(input_path.trim());
+    if !src.exists() {
+        return Err("Sıkıştırılacak video dosyası bulunamadı.".to_string());
+    }
+
+    let orig_bytes = src
+        .metadata()
+        .map_err(|e| format!("Dosya boyutu okunamadı: {}", e))?
+        .len();
+
+    let ffmpeg = find_ffmpeg_exe(&app)?;
+    let duration = probe_duration_secs(&ffmpeg, &src);
+
+    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+
+    let temp_out = parent.join(format!("{}.compressed_tmp.mp4", stem));
+    let final_out = parent.join(format!("{}_compressed.mp4", stem));
+    let passlog_prefix = std::env::temp_dir().join(format!("bdv_pass_{}", job_id));
+
+    let _ = fs::remove_file(&temp_out);
+
+    emit_progress(&app, "compress", "Sıkıştırılıyor (0%)...", 1.0, "-", "-");
+
+    let run_res = if mode == "target_mb" {
+        let mb = target_mb.unwrap_or(0.0);
+        if mb <= 1.0 {
+            Err("Hedef boyut 1 MB'dan büyük olmalıdır.".to_string())
+        } else {
+            let dur = duration.unwrap_or(60.0).max(1.0);
+            let total_kbps = (mb * 8192.0) / dur;
+            let audio_kbps = if total_kbps > 320.0 { 160.0 } else { 96.0 };
+            let video_kbps = (total_kbps - audio_kbps).max(180.0);
+
+            let null_sink = if cfg!(windows) { "NUL" } else { "/dev/null" };
+            let pass1_args = vec![
+                "-y".into(),
+                "-i".into(),
+                src.to_string_lossy().to_string(),
+                "-c:v".into(),
+                "libx264".into(),
+                "-b:v".into(),
+                format!("{:.0}k", video_kbps),
+                "-pass".into(),
+                "1".into(),
+                "-passlogfile".into(),
+                passlog_prefix.to_string_lossy().to_string(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-an".into(),
+                "-f".into(),
+                "mp4".into(),
+                null_sink.into(),
+            ];
+            run_ffmpeg_tracked(&app, &job_id, &ffmpeg, &pass1_args, "Geçiş 1/2", 2.0, 46.0, duration)?;
+
+            let pass2_args = vec![
+                "-y".into(),
+                "-i".into(),
+                src.to_string_lossy().to_string(),
+                "-c:v".into(),
+                "libx264".into(),
+                "-b:v".into(),
+                format!("{:.0}k", video_kbps),
+                "-pass".into(),
+                "2".into(),
+                "-passlogfile".into(),
+                passlog_prefix.to_string_lossy().to_string(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                format!("{:.0}k", audio_kbps),
+                "-movflags".into(),
+                "+faststart".into(),
+                temp_out.to_string_lossy().to_string(),
+            ];
+            run_ffmpeg_tracked(&app, &job_id, &ffmpeg, &pass2_args, "Geçiş 2/2", 50.0, 48.0, duration)
+        }
+    } else {
+        let crf_val = crf.unwrap_or(28).clamp(16, 42);
+        let args = vec![
+            "-y".into(),
+            "-i".into(),
+            src.to_string_lossy().to_string(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-crf".into(),
+            crf_val.to_string(),
+            "-preset".into(),
+            "medium".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            temp_out.to_string_lossy().to_string(),
+        ];
+        run_ffmpeg_tracked(&app, &job_id, &ffmpeg, &args, &format!("CRF {}", crf_val), 2.0, 96.0, duration)
+    };
+
+    // 2-pass log dosyalarını temizle
+    if let Some(log_dir) = passlog_prefix.parent() {
+        if let Some(prefix_name) = passlog_prefix.file_name().and_then(|s| s.to_str()) {
+            if let Ok(entries) = fs::read_dir(log_dir) {
+                for entry in entries.flatten() {
+                    if let Some(n) = entry.file_name().to_str() {
+                        if n.starts_with(prefix_name) {
+                            let _ = fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Err(err_msg) = run_res {
+        let _ = fs::remove_file(&temp_out);
+        append_log("WARN", &format!("Sıkıştırma başarısız/iptal: {}", err_msg));
+        return Err(err_msg);
+    }
+
+    let comp_bytes = temp_out
+        .metadata()
+        .map_err(|e| {
+            let _ = fs::remove_file(&temp_out);
+            format!("Sıkıştırılmış dosya okunamadı: {}", e)
+        })?
+        .len();
+
+    if comp_bytes == 0 || comp_bytes >= orig_bytes {
+        let _ = fs::remove_file(&temp_out);
+        emit_progress(&app, "compress", "Orijinal dosya korundu", 100.0, "-", "-");
+        return Ok(CompressResult {
+            output_path: src.to_string_lossy().to_string(),
+            original_bytes: orig_bytes,
+            final_bytes: orig_bytes,
+            kept_original: true,
+            message: "Sıkıştırılmış dosya orijinalden büyük/eşit çıktı; orijinal dosya korundu.".to_string(),
+        });
+    }
+
+    let _ = fs::remove_file(&final_out);
+    fs::rename(&temp_out, &final_out)
+        .map_err(|e| format!("Sıkıştırılmış dosya taşınamadı: {}", e))?;
+
+    if !keep_original {
+        let _ = fs::remove_file(&src);
+    }
+
+    emit_progress(&app, "compress", "Sıkıştırma tamamlandı", 100.0, "-", "-");
+
+    Ok(CompressResult {
+        output_path: final_out.to_string_lossy().to_string(),
+        original_bytes: orig_bytes,
+        final_bytes: comp_bytes,
+        kept_original: false,
+        message: if keep_original {
+            "Sıkıştırıldı (orijinal dosya da saklandı).".to_string()
+        } else {
+            "Sıkıştırıldı.".to_string()
+        },
+    })
+}

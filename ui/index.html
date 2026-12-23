@@ -208,12 +208,6 @@
     overflow: hidden;
   }
 
-  .preview-thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
   .preview-info {
     flex: 1;
     min-width: 0;
@@ -260,10 +254,7 @@
     white-space: nowrap;
   }
 
-  .seg button:hover {
-    color: var(--text);
-  }
-
+  .seg button:hover { color: var(--text); }
   .seg button.active {
     background: var(--accent);
     color: var(--accent-fg);
@@ -289,7 +280,7 @@
     margin-bottom: 6px;
   }
 
-  select, input[type="text"].std-input {
+  select, input[type="number"].std-input {
     width: 100%;
     padding: 10px 12px;
     border-radius: var(--r-btn);
@@ -301,8 +292,49 @@
     transition: border-color 0.15s ease;
   }
 
-  select:focus, input[type="text"].std-input:focus {
+  select:focus, input[type="number"].std-input:focus {
     border-color: var(--accent);
+  }
+
+  /* Sıkıştırma Paneli */
+  .compress-box {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--r-panel);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .compress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .switch-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .switch-label input {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .compress-grid {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr auto;
+    gap: 12px;
+    align-items: end;
   }
 
   /* Butonlar */
@@ -323,6 +355,12 @@
   .btn:hover { filter: brightness(1.08); }
   .btn:active { transform: scale(0.985); }
   .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  .btn-sm {
+    padding: 5px 10px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
 
   .btn-primary {
     background: var(--accent);
@@ -361,8 +399,6 @@
     text-decoration: underline;
     cursor: pointer;
   }
-
-  .link-btn:hover { filter: brightness(1.15); }
 
   .queue-list {
     display: flex;
@@ -425,7 +461,7 @@
   .progress-fill.done { background: var(--ok); }
   .progress-fill.err { background: var(--err); }
 
-  /* Paneller (Ayarlar / Geçmiş / Eklenti) */
+  /* Paneller */
   .panel {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -439,7 +475,6 @@
   .panel h3 { font-size: 15px; font-weight: 700; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
-  /* Görünüm / Tema Seçici */
   .theme-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
@@ -458,11 +493,6 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: border-color 0.15s ease, background 0.15s ease;
-  }
-
-  .theme-chip:hover {
-    border-color: var(--accent);
   }
 
   .theme-chip.active {
@@ -636,6 +666,39 @@
         </div>
       </div>
 
+      <!-- İsteğe Bağlı Video Sıkıştırma (Sadece Video modunda görünür) -->
+      <div id="compress-box" class="compress-box">
+        <div class="compress-head">
+          <label class="switch-label">
+            <input type="checkbox" id="cmp-enabled" onchange="toggleCompressOpts()" />
+            <span>Sıkıştır</span>
+          </label>
+          <span class="status" id="cmp-hint">İndirme sonrası H.264 + AAC sıkıştırma (varsayılan kapalı)</span>
+        </div>
+
+        <div id="cmp-opts" class="compress-grid hidden">
+          <div>
+            <label class="fld">Sıkıştırma Seviyesi</label>
+            <select id="cmp-preset" onchange="toggleTargetMb()">
+              <option value="crf23">Hafif (CRF 23)</option>
+              <option value="crf28" selected>Orta (CRF 28)</option>
+              <option value="crf32">Güçlü (CRF 32)</option>
+              <option value="target_mb">Hedef boyut (MB, 2 geçişli)</option>
+            </select>
+          </div>
+
+          <div id="cmp-mb-wrap" class="hidden">
+            <label class="fld">Hedef Boyut (MB)</label>
+            <input type="number" id="cmp-target-mb" class="std-input" min="2" max="10240" step="1" value="50" />
+          </div>
+
+          <label class="switch-label" style="font-weight:600;font-size:13px;padding-bottom:8px;">
+            <input type="checkbox" id="cmp-keep-orig" />
+            <span>Orijinal dosyayı da sakla</span>
+          </label>
+        </div>
+      </div>
+
       <button id="dl-btn" class="btn btn-primary btn-dl" onclick="downloadLocal()">İndir</button>
 
       <div class="queue-head">
@@ -650,7 +713,10 @@
         <div id="dl-prog" class="queue-item hidden">
           <div class="queue-item-head">
             <span class="queue-name" id="dl-stage">Başlatılıyor...</span>
-            <span class="queue-meta" id="dl-meta">%0</span>
+            <div class="row" style="gap:8px;">
+              <span class="queue-meta" id="dl-meta">%0</span>
+              <button id="cmp-cancel-btn" class="btn btn-sm hidden" onclick="cancelCompress()">İptal</button>
+            </div>
           </div>
           <div class="progress-track"><div id="dl-fill" class="progress-fill"></div></div>
         </div>
@@ -663,7 +729,7 @@
     <section class="page" id="tab-history">
       <div>
         <h1 class="title">Geçmiş</h1>
-        <p class="subtitle">Bu oturumda tamamlanan indirmeler burada listelenir (kalıcı geçmiş sonraki adımda eklenecek).</p>
+        <p class="subtitle">Bu oturumda tamamlanan indirmeler burada listelenir.</p>
       </div>
       <div id="history-list" class="queue-list">
         <div id="history-empty" class="panel">
@@ -700,12 +766,10 @@
           <h3>Görünüm</h3>
           <button class="btn" onclick="resetThemeCfg()">Varsayılana dön</button>
         </div>
-
         <div>
           <label class="fld">Hazır Temalar</label>
           <div id="theme-grid" class="theme-grid"></div>
         </div>
-
         <div class="color-grid">
           <div>
             <label class="fld">Vurgu Rengi</label>
@@ -791,6 +855,7 @@ async function callTauri(cmd, args = {}) {
 
 let mode = 'video';
 let pendingUpdateUrl = null;
+let activeCompressJobId = null;
 
 /* --- Tema & Renk Özelleştirme --- */
 const THEME_KEY = 'bdv_theme_cfg_v1';
@@ -807,137 +872,99 @@ const THEME_PRESETS = {
 function hexToRgb(hex) {
   const c = (hex || '').replace('#', '');
   if (!/^[0-9a-fA-F]{6}$/.test(c)) return { r: 19, g: 24, b: 38 };
-  return {
-    r: parseInt(c.slice(0, 2), 16),
-    g: parseInt(c.slice(2, 4), 16),
-    b: parseInt(c.slice(4, 6), 16)
-  };
+  return { r: parseInt(c.slice(0, 2), 16), g: parseInt(c.slice(2, 4), 16), b: parseInt(c.slice(4, 6), 16) };
 }
-
 function rgbToHex(r, g, b) {
-  const clamp = (n) => Math.max(0, Math.min(255, Math.round(n)));
-  return '#' + [clamp(r), clamp(g), clamp(b)].map(v => v.toString(16).padStart(2, '0')).join('');
+  const cl = (n) => Math.max(0, Math.min(255, Math.round(n)));
+  return '#' + [cl(r), cl(g), cl(b)].map(v => v.toString(16).padStart(2, '0')).join('');
 }
-
 function mixHex(a, b, t) {
-  const ca = hexToRgb(a);
-  const cb = hexToRgb(b);
-  return rgbToHex(
-    ca.r + (cb.r - ca.r) * t,
-    ca.g + (cb.g - ca.g) * t,
-    ca.b + (cb.b - ca.b) * t
-  );
+  const ca = hexToRgb(a), cb = hexToRgb(b);
+  return rgbToHex(ca.r + (cb.r - ca.r) * t, ca.g + (cb.g - ca.g) * t, ca.b + (cb.b - ca.b) * t);
 }
-
 function luminance(hex) {
   const { r, g, b } = hexToRgb(hex);
-  const toLin = (v) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  };
+  const toLin = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
   return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
 }
-
-function readableTextOn(hex) {
-  return luminance(hex) > 0.36 ? '#0d1220' : '#eef1f8';
-}
-
+function readableTextOn(hex) { return luminance(hex) > 0.36 ? '#0d1220' : '#eef1f8'; }
 function loadThemeCfg() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(THEME_KEY) || '{}');
-    if (parsed && parsed.bg && parsed.panel && parsed.accent) return parsed;
-  } catch {}
+  try { const p = JSON.parse(localStorage.getItem(THEME_KEY) || '{}'); if (p.bg && p.panel && p.accent) return p; } catch {}
   return { preset: 'lacivert', bg: '#131826', panel: '#1a2133', accent: '#7aa7ff' };
 }
-
 function applyThemeCfg(cfg) {
   const preset = THEME_PRESETS[cfg.preset];
-  const isExactPreset = preset
-    && preset.bg.toLowerCase() === cfg.bg.toLowerCase()
-    && preset.panel.toLowerCase() === cfg.panel.toLowerCase()
-    && preset.accent.toLowerCase() === cfg.accent.toLowerCase();
-
-  const isLightBg = luminance(cfg.bg) > 0.45;
-  const text = isExactPreset ? preset.text : readableTextOn(cfg.bg);
-  const muted = isExactPreset ? preset.muted : (isLightBg ? mixHex(text, '#ffffff', 0.36) : mixHex(text, cfg.bg, 0.34));
-  const border = isExactPreset ? preset.border : (isLightBg ? mixHex(cfg.bg, '#111827', 0.16) : mixHex(cfg.panel, '#ffffff', 0.14));
-  const activeNav = isExactPreset ? preset.activeNav : (isLightBg ? mixHex(cfg.bg, '#111827', 0.09) : mixHex(cfg.panel, '#ffffff', 0.08));
+  const isExact = preset && preset.bg.toLowerCase() === cfg.bg.toLowerCase() && preset.panel.toLowerCase() === cfg.panel.toLowerCase() && preset.accent.toLowerCase() === cfg.accent.toLowerCase();
+  const isLight = luminance(cfg.bg) > 0.45;
+  const text = isExact ? preset.text : readableTextOn(cfg.bg);
+  const muted = isExact ? preset.muted : (isLight ? mixHex(text, '#ffffff', 0.36) : mixHex(text, cfg.bg, 0.34));
+  const border = isExact ? preset.border : (isLight ? mixHex(cfg.bg, '#111827', 0.16) : mixHex(cfg.panel, '#ffffff', 0.14));
+  const activeNav = isExact ? preset.activeNav : (isLight ? mixHex(cfg.bg, '#111827', 0.09) : mixHex(cfg.panel, '#ffffff', 0.08));
   const accentFg = readableTextOn(cfg.accent);
   const accentHover = luminance(cfg.accent) > 0.5 ? mixHex(cfg.accent, '#000000', 0.1) : mixHex(cfg.accent, '#ffffff', 0.12);
   const acRgb = hexToRgb(cfg.accent);
-  const ok = isExactPreset ? preset.ok : (isLightBg ? '#15803d' : '#5fd3a3');
-
+  const ok = isExact ? preset.ok : (isLight ? '#15803d' : '#5fd3a3');
   const r = document.documentElement.style;
-  r.setProperty('--bg', cfg.bg);
-  r.setProperty('--side', cfg.bg);
-  r.setProperty('--input', cfg.bg);
-  r.setProperty('--panel', cfg.panel);
-  r.setProperty('--border', border);
-  r.setProperty('--active-nav', activeNav);
-  r.setProperty('--text', text);
-  r.setProperty('--muted', muted);
-  r.setProperty('--accent', cfg.accent);
-  r.setProperty('--accent-hover', accentHover);
-  r.setProperty('--accent-fg', accentFg);
-  r.setProperty('--accent-soft', `rgba(${acRgb.r}, ${acRgb.g}, ${acRgb.b}, 0.16)`);
-  r.setProperty('--ok', ok);
-
-  const pAc = document.getElementById('pick-accent');
-  const pBg = document.getElementById('pick-bg');
-  const pPn = document.getElementById('pick-panel');
-  if (pAc) { pAc.value = cfg.accent; document.getElementById('hex-accent').textContent = cfg.accent.toUpperCase(); }
-  if (pBg) { pBg.value = cfg.bg; document.getElementById('hex-bg').textContent = cfg.bg.toUpperCase(); }
-  if (pPn) { pPn.value = cfg.panel; document.getElementById('hex-panel').textContent = cfg.panel.toUpperCase(); }
-
-  document.querySelectorAll('.theme-chip').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.preset === cfg.preset);
-  });
+  r.setProperty('--bg', cfg.bg); r.setProperty('--side', cfg.bg); r.setProperty('--input', cfg.bg);
+  r.setProperty('--panel', cfg.panel); r.setProperty('--border', border); r.setProperty('--active-nav', activeNav);
+  r.setProperty('--text', text); r.setProperty('--muted', muted); r.setProperty('--accent', cfg.accent);
+  r.setProperty('--accent-hover', accentHover); r.setProperty('--accent-fg', accentFg);
+  r.setProperty('--accent-soft', `rgba(${acRgb.r}, ${acRgb.g}, ${acRgb.b}, 0.16)`); r.setProperty('--ok', ok);
+  if (document.getElementById('pick-accent')) {
+    document.getElementById('pick-accent').value = cfg.accent; document.getElementById('hex-accent').textContent = cfg.accent.toUpperCase();
+    document.getElementById('pick-bg').value = cfg.bg; document.getElementById('hex-bg').textContent = cfg.bg.toUpperCase();
+    document.getElementById('pick-panel').value = cfg.panel; document.getElementById('hex-panel').textContent = cfg.panel.toUpperCase();
+  }
+  document.querySelectorAll('.theme-chip').forEach(b => b.classList.toggle('active', b.dataset.preset === cfg.preset));
 }
-
-function saveThemeCfg(cfg) {
-  localStorage.setItem(THEME_KEY, JSON.stringify(cfg));
-  applyThemeCfg(cfg);
-}
-
-function selectPreset(key) {
-  const p = THEME_PRESETS[key];
-  if (!p) return;
-  saveThemeCfg({ preset: key, bg: p.bg, panel: p.panel, accent: p.accent });
-}
-
-function resetThemeCfg() {
-  selectPreset('lacivert');
-}
-
+function saveThemeCfg(cfg) { localStorage.setItem(THEME_KEY, JSON.stringify(cfg)); applyThemeCfg(cfg); }
+function selectPreset(key) { const p = THEME_PRESETS[key]; if (p) saveThemeCfg({ preset: key, bg: p.bg, panel: p.panel, accent: p.accent }); }
+function resetThemeCfg() { selectPreset('lacivert'); }
 function initThemeUI() {
   const grid = document.getElementById('theme-grid');
   if (grid) {
     grid.innerHTML = '';
     Object.entries(THEME_PRESETS).forEach(([key, t]) => {
       const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'theme-chip';
-      btn.dataset.preset = key;
+      btn.type = 'button'; btn.className = 'theme-chip'; btn.dataset.preset = key;
       btn.onclick = () => selectPreset(key);
       btn.innerHTML = `<span class="theme-dot" style="background:${t.accent}"></span><span>${t.name}</span>`;
       grid.appendChild(btn);
     });
   }
-
-  document.getElementById('pick-accent')?.addEventListener('input', (e) => {
-    const c = loadThemeCfg();
-    saveThemeCfg({ ...c, preset: 'ozel', accent: e.target.value });
-  });
-  document.getElementById('pick-bg')?.addEventListener('input', (e) => {
-    const c = loadThemeCfg();
-    saveThemeCfg({ ...c, preset: 'ozel', bg: e.target.value });
-  });
-  document.getElementById('pick-panel')?.addEventListener('input', (e) => {
-    const c = loadThemeCfg();
-    saveThemeCfg({ ...c, preset: 'ozel', panel: e.target.value });
-  });
-
+  document.getElementById('pick-accent')?.addEventListener('input', (e) => saveThemeCfg({ ...loadThemeCfg(), preset: 'ozel', accent: e.target.value }));
+  document.getElementById('pick-bg')?.addEventListener('input', (e) => saveThemeCfg({ ...loadThemeCfg(), preset: 'ozel', bg: e.target.value }));
+  document.getElementById('pick-panel')?.addEventListener('input', (e) => saveThemeCfg({ ...loadThemeCfg(), preset: 'ozel', panel: e.target.value }));
   applyThemeCfg(loadThemeCfg());
+}
+
+/* --- Sıkıştırma UI Yardımcıları --- */
+function toggleCompressOpts() {
+  const enabled = mode === 'video' && Boolean(document.getElementById('cmp-enabled')?.checked);
+  document.getElementById('cmp-opts')?.classList.toggle('hidden', !enabled);
+  toggleTargetMb();
+}
+function toggleTargetMb() {
+  const preset = document.getElementById('cmp-preset')?.value;
+  document.getElementById('cmp-mb-wrap')?.classList.toggle('hidden', preset !== 'target_mb');
+}
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+function extractFilePathFromMsg(msg) {
+  const s = String(msg || '');
+  const m = s.match(/([A-Za-z]:\\[^\r\n"']+\.(?:mp4|mkv|webm|mov))/i);
+  return m ? m[1] : null;
+}
+async function cancelCompress() {
+  if (!activeCompressJobId) return;
+  const btn = document.getElementById('cmp-cancel-btn');
+  if (btn) btn.disabled = true;
+  try { await callTauri('cancel_compression', { jobId: activeCompressJobId }); } catch {}
 }
 
 if (window.__TAURI__?.event?.listen) {
@@ -947,16 +974,24 @@ if (window.__TAURI__?.event?.listen) {
     if (p.kind === 'download') {
       document.getElementById('queue-empty').classList.add('hidden');
       document.getElementById('dl-prog').classList.remove('hidden');
-      document.getElementById('dl-stage').textContent = p.stage || 'İşleniyor...';
+      document.getElementById('dl-stage').textContent = p.stage || 'İndiriliyor...';
       const parts = [`%${pct.toFixed(0)}`];
       if (p.speed && p.speed !== '-') parts.push(p.speed);
       if (p.eta && p.eta !== '-') parts.push(`${p.eta} kaldı`);
       const meta = document.getElementById('dl-meta');
-      meta.className = 'queue-meta';
-      meta.textContent = parts.join(', ');
+      meta.className = 'queue-meta'; meta.textContent = parts.join(', ');
       const fill = document.getElementById('dl-fill');
-      fill.className = 'progress-fill';
-      fill.style.width = `${pct}%`;
+      fill.className = 'progress-fill'; fill.style.width = `${pct}%`;
+    } else if (p.kind === 'compress') {
+      document.getElementById('queue-empty').classList.add('hidden');
+      document.getElementById('dl-prog').classList.remove('hidden');
+      document.getElementById('dl-stage').textContent = p.stage || `Sıkıştırılıyor (%${pct.toFixed(0)})`;
+      const meta = document.getElementById('dl-meta');
+      meta.className = 'queue-meta'; meta.textContent = `Sıkıştırılıyor %${pct.toFixed(0)}`;
+      const fill = document.getElementById('dl-fill');
+      fill.className = 'progress-fill'; fill.style.width = `${pct}%`;
+      const cbtn = document.getElementById('cmp-cancel-btn');
+      if (cbtn && activeCompressJobId) { cbtn.classList.remove('hidden'); cbtn.disabled = false; }
     } else if (p.kind === 'install') {
       document.getElementById('inst-prog').classList.remove('hidden');
       document.getElementById('inst-stage').textContent = p.stage || 'Hazırlanıyor...';
@@ -973,6 +1008,7 @@ if (window.__TAURI__?.event?.listen) {
 
 (async () => {
   initThemeUI();
+  toggleCompressOpts();
   try {
     const v = await callTauri('get_app_version');
     document.getElementById('ver-label').textContent = `v${v}`;
@@ -997,6 +1033,8 @@ function setMode(m) {
   document.getElementById('audio-wrap').classList.toggle('hidden', m !== 'audio');
   document.getElementById('gif-wrap').classList.toggle('hidden', m !== 'gif');
   document.getElementById('opts-grid').classList.toggle('compact', m !== 'video');
+  document.getElementById('compress-box').classList.toggle('hidden', m !== 'video');
+  toggleCompressOpts();
 }
 
 function addHistoryItem(label, metaText) {
@@ -1015,9 +1053,7 @@ async function pasteUrl() {
   try {
     const t = await navigator.clipboard.readText();
     if (t) document.getElementById('url').value = t.trim();
-  } catch {
-    document.getElementById('url').focus();
-  }
+  } catch { document.getElementById('url').focus(); }
 }
 
 async function checkUpdate(manual) {
@@ -1032,42 +1068,22 @@ async function checkUpdate(manual) {
       pendingUpdateUrl = r.download_url;
       st.className = 'status ok';
       st.textContent = `Yeni sürüm bulundu: v${r.latest} (Senin sürümün: v${r.current})`;
-      if (r.notes && r.notes.trim()) {
-        notes.textContent = r.notes;
-        notes.classList.remove('hidden');
-      }
-      doBtn.classList.remove('hidden');
-      badge.classList.remove('hidden');
+      if (r.notes && r.notes.trim()) { notes.textContent = r.notes; notes.classList.remove('hidden'); }
+      doBtn.classList.remove('hidden'); badge.classList.remove('hidden');
     } else {
-      pendingUpdateUrl = null;
-      doBtn.classList.add('hidden');
-      badge.classList.add('hidden');
-      st.className = 'status ok';
-      st.textContent = `Uygulama güncel (v${r.current}).`;
-      if (r.notes && r.notes.trim()) {
-        notes.textContent = `Sürüm Notları (v${r.latest}):\n${r.notes}`;
-        notes.classList.remove('hidden');
-      }
+      pendingUpdateUrl = null; doBtn.classList.add('hidden'); badge.classList.add('hidden');
+      st.className = 'status ok'; st.textContent = `Uygulama güncel (v${r.current}).`;
+      if (r.notes && r.notes.trim()) { notes.textContent = `Sürüm Notları (v${r.latest}):\n${r.notes}`; notes.classList.remove('hidden'); }
     }
-  } catch (e) {
-    if (manual) {
-      st.className = 'status err';
-      st.textContent = String(e);
-    }
-  }
+  } catch (e) { if (manual) { st.className = 'status err'; st.textContent = String(e); } }
 }
 
 async function doUpdate() {
   if (!pendingUpdateUrl) return;
   const btn = document.getElementById('do-upd-btn');
   btn.disabled = true;
-  try {
-    await callTauri('install_update', { downloadUrl: pendingUpdateUrl });
-  } catch (e) {
-    document.getElementById('upd-status').className = 'status err';
-    document.getElementById('upd-status').textContent = String(e);
-    btn.disabled = false;
-  }
+  try { await callTauri('install_update', { downloadUrl: pendingUpdateUrl }); }
+  catch (e) { document.getElementById('upd-status').className = 'status err'; document.getElementById('upd-status').textContent = String(e); btn.disabled = false; }
 }
 
 async function downloadLocal() {
@@ -1076,24 +1092,27 @@ async function downloadLocal() {
   const st = document.getElementById('local-status');
   const meta = document.getElementById('dl-meta');
   const fill = document.getElementById('dl-fill');
+  const cbtn = document.getElementById('cmp-cancel-btn');
+
+  const wantCompress = mode === 'video' && Boolean(document.getElementById('cmp-enabled')?.checked);
+  const preset = document.getElementById('cmp-preset')?.value || 'crf28';
+  const keepOriginal = Boolean(document.getElementById('cmp-keep-orig')?.checked);
+  const targetMb = Number(document.getElementById('cmp-target-mb')?.value || 50);
 
   btn.disabled = true;
   btn.textContent = 'İndiriliyor...';
-  st.className = 'status';
-  st.textContent = '';
+  cbtn?.classList.add('hidden');
+  activeCompressJobId = null;
+  st.className = 'status'; st.textContent = '';
 
   document.getElementById('queue-empty').classList.add('hidden');
   document.getElementById('dl-prog').classList.remove('hidden');
   document.getElementById('dl-stage').textContent = urlVal || 'Başlatılıyor...';
-  meta.className = 'queue-meta';
-  meta.textContent = '%0';
-  fill.className = 'progress-fill';
-  fill.style.width = '0%';
+  meta.className = 'queue-meta'; meta.textContent = '%0';
+  fill.className = 'progress-fill'; fill.style.width = '0%';
 
   try {
-    const q = mode === 'gif'
-      ? document.getElementById('gif-quality').value
-      : document.getElementById('quality').value;
+    const q = mode === 'gif' ? document.getElementById('gif-quality').value : document.getElementById('quality').value;
     const msg = await callTauri('download_local', {
       url: urlVal,
       format: mode,
@@ -1101,107 +1120,85 @@ async function downloadLocal() {
       fps: document.getElementById('fps').value,
       bitrate: document.getElementById('bitrate').value
     });
-    meta.className = 'queue-meta done';
-    meta.textContent = 'Tamamlandı';
-    fill.className = 'progress-fill done';
-    fill.style.width = '100%';
-    st.className = 'status ok';
-    st.textContent = msg;
-    addHistoryItem(urlVal || 'İndirme', msg);
+
+    let finalMsg = msg;
+    const filePath = extractFilePathFromMsg(msg);
+
+    if (wantCompress && filePath) {
+      const jobId = `cmp_${Date.now()}`;
+      activeCompressJobId = jobId;
+      btn.textContent = 'Sıkıştırılıyor...';
+      cbtn?.classList.remove('hidden');
+      if (cbtn) cbtn.disabled = false;
+
+      const cmpMode = preset === 'target_mb' ? 'target_mb' : 'crf';
+      const crfVal = preset === 'crf23' ? 23 : preset === 'crf32' ? 32 : 28;
+
+      try {
+        const res = await callTauri('compress_video_file', {
+          jobId,
+          inputPath: filePath,
+          mode: cmpMode,
+          crf: crfVal,
+          targetMb: cmpMode === 'target_mb' ? targetMb : null,
+          keepOriginal
+        });
+        const sizeSummary = `${formatBytes(res.original_bytes)} → ${formatBytes(res.final_bytes)}`;
+        finalMsg = `${msg} | ${res.message} (${sizeSummary})`;
+      } catch (cmpErr) {
+        finalMsg = `${msg} | Sıkıştırma atlandı (orijinal korundu): ${String(cmpErr)}`;
+      } finally {
+        activeCompressJobId = null;
+        cbtn?.classList.add('hidden');
+      }
+    }
+
+    meta.className = 'queue-meta done'; meta.textContent = 'Tamamlandı';
+    fill.className = 'progress-fill done'; fill.style.width = '100%';
+    st.className = 'status ok'; st.textContent = finalMsg;
+    addHistoryItem(urlVal || 'İndirme', finalMsg);
   } catch (e) {
-    meta.className = 'queue-meta err';
-    meta.textContent = 'Hata';
+    meta.className = 'queue-meta err'; meta.textContent = 'Hata';
     fill.className = 'progress-fill err';
-    st.className = 'status err';
-    st.textContent = String(e);
+    st.className = 'status err'; st.textContent = String(e);
   }
+  activeCompressJobId = null;
+  cbtn?.classList.add('hidden');
   btn.disabled = false;
   btn.textContent = 'İndir';
 }
 
 async function refreshTools() {
   const st = document.getElementById('tool-status');
-  try {
-    const res = await callTauri('check_local_tools');
-    st.textContent = res;
-    st.className = res.startsWith('Hazır') ? 'status ok' : 'status';
-  } catch (e) {
-    st.textContent = 'Kontrol hatası: ' + e;
-    st.className = 'status err';
-  }
+  try { const res = await callTauri('check_local_tools'); st.textContent = res; st.className = res.startsWith('Hazır') ? 'status ok' : 'status'; }
+  catch (e) { st.textContent = 'Kontrol hatası: ' + e; st.className = 'status err'; }
 }
-
 async function installYtdlp() {
-  const btn = document.getElementById('install-btn');
-  const st = document.getElementById('tool-status');
+  const btn = document.getElementById('install-btn'), st = document.getElementById('tool-status');
   const includeDeno = Boolean(document.getElementById('opt-deno')?.checked);
-  btn.disabled = true;
-  st.className = 'status';
-  st.textContent = 'Arka planda indiriliyor (CMD açılmaz)...';
-  try {
-    const msg = await callTauri('install_local_ytdlp', { includeDeno });
-    st.className = 'status ok';
-    st.textContent = msg;
-  } catch (e) {
-    st.className = 'status err';
-    st.textContent = String(e);
-  }
+  btn.disabled = true; st.className = 'status'; st.textContent = 'Arka planda indiriliyor (CMD açılmaz)...';
+  try { st.textContent = await callTauri('install_local_ytdlp', { includeDeno }); st.className = 'status ok'; }
+  catch (e) { st.className = 'status err'; st.textContent = String(e); }
   btn.disabled = false;
 }
-
 async function updateYtdlp() {
-  const btn = document.getElementById('update-btn');
-  const st = document.getElementById('tool-status');
-  btn.disabled = true;
-  st.className = 'status';
-  st.textContent = 'yt-dlp güncelleniyor...';
-  try {
-    const msg = await callTauri('update_local_ytdlp');
-    st.className = 'status ok';
-    st.textContent = msg;
-    refreshTools();
-  } catch (e) {
-    st.className = 'status err';
-    st.textContent = String(e);
-  }
+  const btn = document.getElementById('update-btn'), st = document.getElementById('tool-status');
+  btn.disabled = true; st.className = 'status'; st.textContent = 'yt-dlp güncelleniyor...';
+  try { st.textContent = await callTauri('update_local_ytdlp'); st.className = 'status ok'; refreshTools(); }
+  catch (e) { st.className = 'status err'; st.textContent = String(e); }
   btn.disabled = false;
 }
-
 async function refreshLogs() {
-  const box = document.getElementById('log-box');
-  if (!box) return;
-  try {
-    box.textContent = await callTauri('get_logs');
-    box.scrollTop = box.scrollHeight;
-  } catch (e) {
-    box.textContent = String(e);
-  }
+  const box = document.getElementById('log-box'); if (!box) return;
+  try { box.textContent = await callTauri('get_logs'); box.scrollTop = box.scrollHeight; } catch (e) { box.textContent = String(e); }
 }
-
-async function openLogFile() {
-  try { await callTauri('open_log_file'); } catch (e) { alert(String(e)); }
-}
-
-async function clearLogs() {
-  try {
-    await callTauri('clear_logs');
-    refreshLogs();
-  } catch (e) { alert(String(e)); }
-}
-
-async function openDownloads() {
-  try { await callTauri('open_downloads'); } catch (e) { alert(String(e)); }
-}
-
+async function openLogFile() { try { await callTauri('open_log_file'); } catch (e) { alert(String(e)); } }
+async function clearLogs() { try { await callTauri('clear_logs'); refreshLogs(); } catch (e) { alert(String(e)); } }
+async function openDownloads() { try { await callTauri('open_downloads'); } catch (e) { alert(String(e)); } }
 async function setupExt() {
   const st = document.getElementById('ext-status');
-  try {
-    st.className = 'status ok';
-    st.textContent = await callTauri('prepare_extension');
-  } catch (e) {
-    st.className = 'status err';
-    st.textContent = String(e);
-  }
+  try { st.className = 'status ok'; st.textContent = await callTauri('prepare_extension'); }
+  catch (e) { st.className = 'status err'; st.textContent = String(e); }
 }
 </script>
 </body>
