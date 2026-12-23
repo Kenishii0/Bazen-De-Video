@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bazen De Video",
-  "version": "1.4.4",
+  "version": "1.5.0",
   "description": "YouTube, TikTok, Instagram, X, Reddit, Pornhub, Rule34 ve tüm video sitelerinde temaya uyumlu İndir butonu ve animasyonlu ilerleme çubuğu.",
   "icons": {
     "32": "icon32.png",

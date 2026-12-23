@@ -7,7 +7,7 @@
   --bdv-fill: rgba(255, 255, 255, 0.28);
   --bdv-accent: #f1f1f1;
   --bdv-blur: 10px;
-  --bdv-opacity: 0.86;
+  --bdv-opacity: 0.90;
 
   position: relative;
   display: inline-flex;
@@ -18,7 +18,6 @@
   font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-/* Açık tema */
 .bdv-wrap.bdv-light {
   --bdv-bg: #f2f2f2;
   --bdv-bg-hover: #e5e5e5;
@@ -29,7 +28,6 @@
   --bdv-accent: #0f0f0f;
 }
 
-/* Siteye özel nötr / uyumlu temalar */
 .bdv-wrap.bdv-site-youtube {
   --bdv-bg: #272727;
   --bdv-bg-hover: #3f3f3f;
@@ -51,6 +49,7 @@
   --bdv-fg: #e7e9ea;
   --bdv-border: rgba(113, 118, 123, 0.35);
   --bdv-fill: rgba(231, 233, 234, 0.22);
+  margin-left: 6px;
 }
 .bdv-wrap.bdv-site-x.bdv-light {
   --bdv-bg: #eff3f4;
@@ -65,12 +64,19 @@
   --bdv-fg: #fafafa;
   --bdv-border: rgba(255, 255, 255, 0.18);
   --bdv-fill: rgba(255, 255, 255, 0.24);
+  margin-left: 0;
+  margin-right: 6px;
 }
 .bdv-wrap.bdv-site-instagram.bdv-light {
   --bdv-bg: rgba(239, 239, 239, 0.94);
   --bdv-bg-hover: #dbdbdb;
   --bdv-fg: #262626;
   --bdv-border: rgba(0, 0, 0, 0.12);
+}
+
+.bdv-wrap.bdv-ig-reel {
+  margin: 8px 0;
+  align-self: center;
 }
 
 .bdv-wrap.bdv-site-tiktok {
@@ -87,6 +93,7 @@
   --bdv-fg: #d7dadc;
   --bdv-border: rgba(255, 255, 255, 0.14);
   --bdv-fill: rgba(255, 69, 0, 0.40);
+  margin-left: 6px;
 }
 .bdv-wrap.bdv-site-reddit.bdv-light {
   --bdv-bg: #eaedef;
@@ -99,19 +106,21 @@
   --bdv-bg: rgba(20, 20, 20, 0.92);
   --bdv-bg-hover: #292929;
   --bdv-fg: #ffffff;
-  --bdv-border: rgba(255, 153, 0, 0.38);
+  --bdv-border: rgba(255, 153, 0, 0.42);
   --bdv-fill: rgba(255, 153, 0, 0.45);
+  margin-left: 8px;
 }
 
 .bdv-wrap.bdv-site-rule34 {
-  --bdv-bg: rgba(28, 33, 38, 0.92);
+  --bdv-bg: rgba(28, 33, 38, 0.94);
   --bdv-bg-hover: #2c353d;
   --bdv-fg: #e2e8f0;
-  --bdv-border: rgba(170, 229, 163, 0.32);
+  --bdv-border: rgba(170, 229, 163, 0.36);
   --bdv-fill: rgba(140, 210, 140, 0.38);
+  margin: 0 0 8px 0;
+  display: inline-flex;
 }
 
-/* Ana buton (animasyonla genişleyen ilerleme kapsülü) */
 .bdv-btn {
   position: relative;
   display: inline-flex;
@@ -143,42 +152,15 @@
     transform 0.12s ease;
 }
 
-.bdv-btn:hover {
-  background: var(--bdv-bg-hover);
-}
+.bdv-btn:hover { background: var(--bdv-bg-hover); }
+.bdv-btn:active { transform: scale(0.97); }
+.bdv-btn.bdv-working { min-width: 168px; padding: 0 14px; justify-content: flex-start; cursor: default; }
+.bdv-btn.bdv-ok { min-width: 112px; background: #14532d !important; border-color: rgba(74, 222, 128, 0.55) !important; color: #ecfdf5 !important; }
+.bdv-btn.bdv-err { min-width: 120px; background: #7f1d1d !important; border-color: rgba(248, 113, 113, 0.55) !important; color: #fef2f2 !important; }
 
-.bdv-btn:active {
-  transform: scale(0.97);
-}
-
-.bdv-btn.bdv-working {
-  min-width: 168px;
-  padding: 0 14px;
-  justify-content: flex-start;
-  cursor: default;
-}
-
-.bdv-btn.bdv-ok {
-  min-width: 112px;
-  background: #14532d !important;
-  border-color: rgba(74, 222, 128, 0.55) !important;
-  color: #ecfdf5 !important;
-}
-
-.bdv-btn.bdv-err {
-  min-width: 120px;
-  background: #7f1d1d !important;
-  border-color: rgba(248, 113, 113, 0.55) !important;
-  color: #fef2f2 !important;
-}
-
-/* Buton içi animasyonlu dolum barı */
 .bdv-bar {
   position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 0%;
+  left: 0; top: 0; bottom: 0; width: 0%;
   background: var(--bdv-fill);
   pointer-events: none;
   transition: width 0.25s linear;
@@ -194,69 +176,44 @@
   width: 100%;
   justify-content: center;
 }
-
-.bdv-btn.bdv-working .bdv-content {
-  justify-content: space-between;
-}
-
-.bdv-lbl {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.bdv-pct {
-  font-size: 12px;
-  font-weight: 700;
-  opacity: 0.92;
-  display: none;
-}
-
-.bdv-btn.bdv-working .bdv-pct {
-  display: inline;
-}
+.bdv-btn.bdv-working .bdv-content { justify-content: space-between; }
+.bdv-lbl { overflow: hidden; text-overflow: ellipsis; }
+.bdv-pct { font-size: 12px; font-weight: 700; opacity: 0.92; display: none; }
+.bdv-btn.bdv-working .bdv-pct { display: inline; }
 
 .bdv-compact .bdv-btn {
   height: 28px;
-  min-width: 68px;
+  min-width: 66px;
   padding: 0 10px;
   font-size: 12px;
   gap: 4px;
 }
+.bdv-compact .bdv-btn.bdv-working { min-width: 146px; }
+.bdv-wrap svg { width: 15px; height: 15px; flex-shrink: 0; }
+.bdv-compact svg { width: 13px; height: 13px; }
 
-.bdv-compact .bdv-btn.bdv-working {
-  min-width: 146px;
-}
-
-.bdv-wrap svg {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-}
-
-.bdv-compact svg {
-  width: 13px;
-  height: 13px;
-}
-
-/* Video köşesine sabitlenen evrensel buton (container içine absolute -> kaydırmada sıfır gecikme) */
+/* Yedek / elle konumlandırma overlay'i: varsayılan SOL ÜST */
 .bdv-overlay {
   position: absolute;
-  top: 10px;
-  right: 10px;
   margin: 0;
   z-index: 50;
-  opacity: var(--bdv-opacity, 0.86);
+  opacity: var(--bdv-opacity, 0.90);
   transition: opacity 0.16s ease;
   pointer-events: auto;
 }
+.bdv-overlay.bdv-pos-tl { top: 10px; left: 10px; right: auto; bottom: auto; }
+.bdv-overlay.bdv-pos-tr { top: 10px; right: 10px; left: auto; bottom: auto; }
+.bdv-overlay.bdv-pos-bl { bottom: 10px; left: 10px; top: auto; right: auto; }
+.bdv-overlay.bdv-pos-br { bottom: 10px; right: 10px; top: auto; left: auto; }
+.bdv-overlay:hover, .bdv-overlay.bdv-active { opacity: 1; z-index: 60; }
 
-.bdv-overlay:hover,
-.bdv-overlay.bdv-active {
-  opacity: 1;
-  z-index: 60;
+/* Elle sürükleme modu */
+.bdv-drag-mode .bdv-btn {
+  outline: 2px dashed #7aa7ff !important;
+  outline-offset: 2px;
+  cursor: move !important;
 }
 
-/* document.body içine sabit açılan (overflow kırpmayan!) kalite menüsü */
 .bdv-menu {
   position: fixed;
   min-width: 210px;
@@ -275,10 +232,7 @@
   transform-origin: top right;
   animation: bdvPop 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
-
-.bdv-menu.open {
-  display: flex;
-}
+.bdv-menu.open { display: flex; }
 
 @keyframes bdvPop {
   from { opacity: 0; transform: scale(0.95) translateY(-4px); }
@@ -314,28 +268,9 @@
   cursor: pointer;
   transition: background 0.12s ease;
 }
-
-.bdv-menu button:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.bdv-menu button.selected {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.bdv-menu button.selected::after {
-  content: "●";
-  font-size: 9px;
-  color: #4ade80;
-}
-
-.bdv-menu button.bdv-remote-opt {
-  margin-top: 3px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  color: #d4d4d8;
-  font-size: 12px;
-}
+.bdv-menu button:hover { background: rgba(255, 255, 255, 0.12); }
+.bdv-menu button.selected { background: rgba(255, 255, 255, 0.08); }
+.bdv-menu button.selected::after { content: "●"; font-size: 9px; color: #4ade80; }
 
 .bdv-toast {
   position: fixed;
@@ -354,11 +289,5 @@
   line-height: 1.4;
   z-index: 2147483647;
 }
-
-.bdv-toast.ok {
-  border-color: rgba(74, 222, 128, 0.55);
-}
-
-.bdv-toast.err {
-  border-color: rgba(248, 113, 113, 0.65);
-}
+.bdv-toast.ok { border-color: rgba(74, 222, 128, 0.55); }
+.bdv-toast.err { border-color: rgba(248, 113, 113, 0.65); }
