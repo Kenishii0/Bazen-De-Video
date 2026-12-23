@@ -14,8 +14,9 @@
   align-items: center;
   vertical-align: middle;
   margin-left: 8px;
-  z-index: 9999;
+  z-index: 20;
   font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  pointer-events: auto;
 }
 
 .bdv-wrap.bdv-light {
@@ -50,6 +51,7 @@
   --bdv-border: rgba(113, 118, 123, 0.35);
   --bdv-fill: rgba(231, 233, 234, 0.22);
   margin-left: 6px;
+  flex-shrink: 0;
 }
 .bdv-wrap.bdv-site-x.bdv-light {
   --bdv-bg: #eff3f4;
@@ -59,13 +61,14 @@
 }
 
 .bdv-wrap.bdv-site-instagram {
-  --bdv-bg: rgba(38, 38, 38, 0.88);
+  --bdv-bg: rgba(38, 38, 38, 0.90);
   --bdv-bg-hover: rgba(54, 54, 54, 0.96);
-  --bdv-fg: #fafafa;
+  --bdv-fg: #f5f5f5;
   --bdv-border: rgba(255, 255, 255, 0.18);
   --bdv-fill: rgba(255, 255, 255, 0.24);
   margin-left: 0;
-  margin-right: 6px;
+  margin-right: 0;
+  flex-shrink: 0;
 }
 .bdv-wrap.bdv-site-instagram.bdv-light {
   --bdv-bg: rgba(239, 239, 239, 0.94);
@@ -74,9 +77,85 @@
   --bdv-border: rgba(0, 0, 0, 0.12);
 }
 
-.bdv-wrap.bdv-ig-reel {
-  margin: 8px 0;
+/* Instagram akış ve Reels: sitenin şeffaf beyaz/koyu ikonlarıyla birebir uyumlu ikon-buton */
+.bdv-wrap.bdv-ig-icon {
+  margin: 0;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+.bdv-wrap.bdv-ig-icon.bdv-ig-feed {
+  margin-right: 12px;
+}
+.bdv-wrap.bdv-ig-icon.bdv-ig-reel {
+  margin: 6px 0;
   align-self: center;
+  display: flex;
+  width: 100%;
+}
+.bdv-wrap.bdv-ig-icon .bdv-btn {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: var(--bdv-fg);
+  min-width: 0;
+  width: 32px;
+  height: 32px;
+  padding: 4px;
+  border-radius: 999px;
+  overflow: visible;
+  transition: opacity 0.15s ease, transform 0.12s ease, background 0.15s ease;
+}
+.bdv-wrap.bdv-ig-icon .bdv-btn:hover {
+  opacity: 0.72;
+  background: transparent !important;
+}
+.bdv-wrap.bdv-ig-icon .bdv-btn svg {
+  width: 24px;
+  height: 24px;
+  stroke-width: 1.9;
+}
+.bdv-wrap.bdv-ig-icon .bdv-lbl,
+.bdv-wrap.bdv-ig-icon .bdv-pct {
+  display: none;
+}
+.bdv-wrap.bdv-ig-icon .bdv-btn.bdv-working,
+.bdv-wrap.bdv-ig-icon .bdv-btn.bdv-ok,
+.bdv-wrap.bdv-ig-icon .bdv-btn.bdv-err {
+  background: rgba(38, 38, 38, 0.92) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: #f5f5f5 !important;
+  width: auto;
+  min-width: 54px;
+  height: 28px;
+  padding: 0 9px;
+  overflow: hidden;
+}
+.bdv-wrap.bdv-ig-icon .bdv-btn.bdv-working .bdv-pct {
+  display: inline;
+  font-size: 11px;
+}
+.bdv-wrap.bdv-ig-icon .bdv-btn.bdv-working svg {
+  width: 14px;
+  height: 14px;
+}
+.bdv-wrap.bdv-ig-icon.bdv-ig-reel .bdv-btn.bdv-working {
+  min-width: 44px;
+  max-width: 52px;
+  padding: 0 4px;
+}
+.bdv-wrap.bdv-ig-icon.bdv-ig-reel .bdv-btn.bdv-working svg {
+  display: none;
+}
+.bdv-wrap.bdv-ig-icon.bdv-ig-reel .bdv-btn.bdv-working .bdv-content {
+  justify-content: center;
+}
+.bdv-wrap.bdv-ig-icon .bdv-btn.bdv-ok .bdv-lbl,
+.bdv-wrap.bdv-ig-icon .bdv-btn.bdv-err .bdv-lbl {
+  display: inline;
+  font-size: 11px;
 }
 
 .bdv-wrap.bdv-site-tiktok {
@@ -88,18 +167,18 @@
 }
 
 .bdv-wrap.bdv-site-reddit {
-  --bdv-bg: #1a1a1b;
-  --bdv-bg-hover: #2d2e30;
-  --bdv-fg: #d7dadc;
-  --bdv-border: rgba(255, 255, 255, 0.14);
-  --bdv-fill: rgba(255, 69, 0, 0.40);
+  --bdv-bg: rgba(255, 255, 255, 0.08);
+  --bdv-bg-hover: rgba(255, 255, 255, 0.16);
+  --bdv-fg: #f2f4f5;
+  --bdv-border: rgba(255, 255, 255, 0.12);
+  --bdv-fill: rgba(255, 69, 0, 0.42);
   margin-left: 6px;
 }
 .bdv-wrap.bdv-site-reddit.bdv-light {
-  --bdv-bg: #eaedef;
-  --bdv-bg-hover: #dbe0e4;
+  --bdv-bg: #e5ebee;
+  --bdv-bg-hover: #dbe4e9;
   --bdv-fg: #0f1a1c;
-  --bdv-border: rgba(0, 0, 0, 0.12);
+  --bdv-border: rgba(0, 0, 0, 0.08);
 }
 
 .bdv-wrap.bdv-site-pornhub {
@@ -111,13 +190,24 @@
   margin-left: 8px;
 }
 
+.bdv-rule34-bar {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  width: 100%;
+  clear: both;
+  box-sizing: border-box;
+  padding: 6px 10px 4px 10px;
+  margin: 0;
+}
+
 .bdv-wrap.bdv-site-rule34 {
-  --bdv-bg: rgba(28, 33, 38, 0.94);
-  --bdv-bg-hover: #2c353d;
-  --bdv-fg: #e2e8f0;
-  --bdv-border: rgba(170, 229, 163, 0.36);
-  --bdv-fill: rgba(140, 210, 140, 0.38);
-  margin: 0 0 8px 0;
+  --bdv-bg: #27542a;
+  --bdv-bg-hover: #336d37;
+  --bdv-fg: #f2fff2;
+  --bdv-border: #173619;
+  --bdv-fill: rgba(170, 229, 163, 0.35);
+  margin: 0;
   display: inline-flex;
 }
 
@@ -192,7 +282,6 @@
 .bdv-wrap svg { width: 15px; height: 15px; flex-shrink: 0; }
 .bdv-compact svg { width: 13px; height: 13px; }
 
-/* Yedek / elle konumlandırma overlay'i: varsayılan SOL ÜST */
 .bdv-overlay {
   position: absolute;
   margin: 0;
@@ -207,7 +296,6 @@
 .bdv-overlay.bdv-pos-br { bottom: 10px; right: 10px; top: auto; left: auto; }
 .bdv-overlay:hover, .bdv-overlay.bdv-active { opacity: 1; z-index: 60; }
 
-/* Elle sürükleme modu */
 .bdv-drag-mode .bdv-btn {
   outline: 2px dashed #7aa7ff !important;
   outline-offset: 2px;
@@ -216,7 +304,7 @@
 
 .bdv-menu {
   position: fixed;
-  min-width: 210px;
+  min-width: 215px;
   background: rgba(24, 24, 27, 0.97);
   backdrop-filter: blur(14px);
   color: #f4f4f5;
@@ -276,7 +364,7 @@
   position: fixed;
   right: 18px;
   bottom: 24px;
-  max-width: 340px;
+  max-width: 360px;
   padding: 10px 14px;
   border-radius: 11px;
   background: rgba(24, 24, 27, 0.96);
