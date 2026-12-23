@@ -1,62 +1,324 @@
-﻿param(
-    [string]$Version = "",
-    [string]$Notes = ""
-)
-
 $ErrorActionPreference = "Stop"
-$desktopDir = "C:\video_indirici_desktop"
-$serverDownloads = "C:\video_indirici\downloads"
+$root = $PSScriptRoot
+Set-Location -LiteralPath $root
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$defaultRepo = "Kenishii0/Bazen-De-Video"
 
-$tauriConfPath = Join-Path $desktopDir "tauri.conf.json"
-$tauriConf = Get-Content $tauriConfPath -Raw -Encoding UTF8 | ConvertFrom-Json
-Write-Host "Mevcut surum: v$($tauriConf.version)" -ForegroundColor Gray
+function Has-Cmd([string]$Name) {
+    return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+}
 
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    $newVer = (Read-Host "Yeni surum numarasi (orn: 1.4.0)").Trim().TrimStart('v')
+function Test-GhAuth {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $null = & gh auth status 2>&1
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    return ($code -eq 0)
+}
+
+function Test-GhReleaseExists([string]$Tag, [string]$Repo) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $null = & gh release view $Tag --repo $Repo 2>&1
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    return ($code -eq 0)
+}
+
+function Restore-VersionFiles {
+    param(
+        [string]$MainPath,
+        [string]$TauriPath,
+        [string]$CargoPath,
+        [string]$OrigMain,
+        [string]$OrigTauri,
+        [string]$OrigCargo
+    )
+    [System.IO.File]::WriteAllText($MainPath, $OrigMain, $utf8NoBom)
+    [System.IO.File]::WriteAllText($TauriPath, $OrigTauri, $utf8NoBom)
+    if ($null -ne $OrigCargo -and (Test-Path -LiteralPath $CargoPath)) {
+        [System.IO.File]::WriteAllText($CargoPath, $OrigCargo, $utf8NoBom)
+    }
+}
+
+Write-Host "=== Bazen De Video - Derle & GitHub Release Yayinla ===" -ForegroundColor Cyan
+
+if (-not (Has-Cmd "cargo")) {
+    Write-Host "[HATA] cargo bulunamadi." -ForegroundColor Red
+    exit 1
+}
+if (-not (Has-Cmd "git")) {
+    Write-Host "[HATA] git bulunamadi." -ForegroundColor Red
+    exit 1
+}
+
+# 1. Gomulu arac kontrolu
+$binDir = Join-Path $root "resources\bin"
+$missingBins = @()
+foreach ($exe in @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $binDir $exe))) {
+        $missingBins += $exe
+    }
+}
+if ($missingBins.Count -gt 0) {
+    Write-Host "[HATA] resources\bin icinde eksik dosya var: $($missingBins -join ', ')" -ForegroundColor Red
+    Write-Host "Kurulum dosyasinin bozuk cikmamasi icin once bu dosyalari resources\bin icine koy." -ForegroundColor Yellow
+    exit 1
+}
+if (Test-Path -LiteralPath (Join-Path $binDir "deno.exe")) {
+    Write-Host "[BILGI] Opsiyonel deno.exe de pakete dahil edilecek." -ForegroundColor DarkGray
+}
+
+# 2. Acik uygulama kontrolu
+$running = Get-Process -Name "Bazen De Video" -ErrorAction SilentlyContinue
+if ($running) {
+    $killAns = Read-Host "Bazen De Video su an acik (dosya kilidi olabilir). Kapatilsin mi? (E/H)"
+    if ($killAns -match '^[Ee]$') {
+        $running | Stop-Process -Force
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+# 3. GitHub CLI kontrolu
+$canUpload = $false
+if (-not (Has-Cmd "gh")) {
+    Write-Host "[UYARI] GitHub CLI (gh) kurulu degil. Kurmak icin: winget install --id GitHub.cli -e --source winget" -ForegroundColor Yellow
+} elseif (-not (Test-GhAuth)) {
+    Write-Host "[UYARI] GitHub CLI girisi yapilmamis. Once 'gh auth login' calistir." -ForegroundColor Yellow
 } else {
-    $newVer = $Version.Trim().TrimStart('v')
+    $canUpload = $true
 }
-if ([string]::IsNullOrWhiteSpace($newVer)) { exit 1 }
 
-if ([string]::IsNullOrWhiteSpace($Notes)) {
-    $Notes = Read-Host "Surum notlari"
+if (-not $canUpload) {
+    $cont = Read-Host "GitHub'a yuklemeden sadece derleme yapilsin mi? (E/H)"
+    if ($cont -notmatch '^[Ee]$') {
+        exit 1
+    }
 }
-if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "- Hata duzeltmeleri" }
 
-$tauriConf.version = $newVer
-$tauriJson = $tauriConf | ConvertTo-Json -Depth 10
-[System.IO.File]::WriteAllText($tauriConfPath, $tauriJson, $utf8NoBom)
+# 4. Dosyalari ve surumleri oku
+$mainPath = Join-Path $root "src\main.rs"
+$tauriPath = Join-Path $root "tauri.conf.json"
+$cargoPath = Join-Path $root "Cargo.toml"
 
-$cargoPath = Join-Path $desktopDir "Cargo.toml"
-$cargoText = [System.IO.File]::ReadAllText($cargoPath, $utf8NoBom)
-$cargoText = [regex]::Replace($cargoText, '(?m)^version\s*=\s*"[^"]+"', "version = `"$newVer`"", 1)
-[System.IO.File]::WriteAllText($cargoPath, $cargoText, $utf8NoBom)
-
-$mainRsPath = Join-Path $desktopDir "src\main.rs"
-$mainRsText = [System.IO.File]::ReadAllText($mainRsPath, $utf8NoBom)
-$mainRsText = [regex]::Replace($mainRsText, 'const CURRENT_VERSION: &str = "[^"]+";', "const CURRENT_VERSION: &str = `"$newVer`";")
-[System.IO.File]::WriteAllText($mainRsPath, $mainRsText, $utf8NoBom)
-
-Set-Location $desktopDir
-cargo tauri build --bundles nsis
-if ($LASTEXITCODE -ne 0) { exit 1 }
-
-$nsisDir = Join-Path $desktopDir "target\release\bundle\nsis"
-$setupFile = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $setupFile) { Write-Host "setup.exe bulunamadi." -ForegroundColor Red; exit 1 }
-
-New-Item -ItemType Directory -Force -Path $serverDownloads | Out-Null
-$destSetup = Join-Path $serverDownloads "VideoIndirici-Setup.exe"
-Copy-Item -Path $setupFile.FullName -Destination $destSetup -Force
-
-$verObj = [ordered]@{
-    version = $newVer
-    url     = "/download/setup"
-    notes   = $Notes
+if (-not (Test-Path -LiteralPath $mainPath) -or -not (Test-Path -LiteralPath $tauriPath)) {
+    Write-Host "[HATA] src\main.rs veya tauri.conf.json bulunamadi." -ForegroundColor Red
+    exit 1
 }
-$verJson = $verObj | ConvertTo-Json
-[System.IO.File]::WriteAllText((Join-Path $serverDownloads "version.json"), $verJson, $utf8NoBom)
 
-$sizeMb = [math]::Round(((Get-Item $destSetup).Length / 1MB), 2)
-Write-Host "Tamam! v$newVer sunucuya atildi. Installer boyutu: $sizeMb MB" -ForegroundColor Green
+$origMain = [System.IO.File]::ReadAllText($mainPath, $utf8NoBom)
+$origTauri = [System.IO.File]::ReadAllText($tauriPath, $utf8NoBom)
+$origCargo = if (Test-Path -LiteralPath $cargoPath) { [System.IO.File]::ReadAllText($cargoPath, $utf8NoBom) } else { $null }
+
+$mRepo = [regex]::Match($origMain, '(?m)const\s+GITHUB_REPO\s*:\s*&str\s*=\s*"([^"]+)";')
+$repo = if ($mRepo.Success -and $mRepo.Groups[1].Value -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+    $mRepo.Groups[1].Value
+} else {
+    $defaultRepo
+}
+
+$mMainVer = [regex]::Match($origMain, '(?m)(const\s+CURRENT_VERSION\s*:\s*&str\s*=\s*")([^"]+)(";)')
+$mTauriVer = [regex]::Match($origTauri, '(?m)(^\s*"version"\s*:\s*")([^"]+)(")')
+$mPkg = $null
+$mCargoVer = $null
+if ($null -ne $origCargo) {
+    $mPkg = [regex]::Match($origCargo, '(?ms)^\[package\]\r?\n(.*?)(?=^\[[A-Za-z0-9_.\-"]+\]|\z)')
+    if ($mPkg.Success) {
+        $mCargoVer = [regex]::Match($mPkg.Groups[1].Value, '(?m)^(\s*version\s*=\s*")([^"]+)(")')
+    }
+}
+
+$verCandidates = @()
+if ($mMainVer.Success) { $verCandidates += $mMainVer.Groups[2].Value }
+if ($mTauriVer.Success) { $verCandidates += $mTauriVer.Groups[2].Value }
+if ($mCargoVer -and $mCargoVer.Success) { $verCandidates += $mCargoVer.Groups[2].Value }
+
+$validVers = $verCandidates | Where-Object { $_ -match '^\d+\.\d+\.\d+$' } | Sort-Object { [version]$_ }
+if (-not $validVers) {
+    Write-Host "[HATA] Mevcut surum okunamadi (X.Y.Z)." -ForegroundColor Red
+    exit 1
+}
+
+$curVer = $validVers | Select-Object -Last 1
+$vObj = [version]$curVer
+$nextPatch = "$($vObj.Major).$($vObj.Minor).$($vObj.Build + 1)"
+
+Write-Host ""
+Write-Host "Repo         : $repo" -ForegroundColor DarkGray
+Write-Host "Mevcut surum : $curVer" -ForegroundColor Cyan
+$verInput = (Read-Host "Yeni surum (Enter = $nextPatch | mevcut icin 'k' | ozel orn: 1.13.0)").Trim()
+
+if ([string]::IsNullOrWhiteSpace($verInput)) {
+    $newVer = $nextPatch
+} elseif ($verInput -match '^[Kk]$') {
+    $newVer = $curVer
+} else {
+    $clean = $verInput.TrimStart('v', 'V')
+    if ($clean -notmatch '^\d+\.\d+\.\d+$') {
+        Write-Host "[HATA] Gecersiz surum formati: $verInput (ornek: 1.12.4)" -ForegroundColor Red
+        exit 1
+    }
+    $newVer = $clean
+}
+
+$tag = "v$newVer"
+$updateExisting = $false
+if ($canUpload -and (Test-GhReleaseExists -Tag $tag -Repo $repo)) {
+    Write-Host "[UYARI] GitHub'da $tag surumu zaten yayinlanmis." -ForegroundColor Yellow
+    $ow = Read-Host "Var olan Release icindeki .exe guncellensin mi? (E/H)"
+    if ($ow -match '^[Ee]$') {
+        $updateExisting = $true
+    } else {
+        Write-Host "Iptal edildi." -ForegroundColor DarkGray
+        exit 0
+    }
+}
+
+$notesInput = Read-Host "Surum notu (bos birakilirsa varsayilan metin yazilir)"
+$notesText = if ([string]::IsNullOrWhiteSpace($notesInput)) {
+    "Bazen De Video $tag - G$([char]0x00FC)ncel s$([char]0x00FC)r$([char]0x00FC)m."
+} else {
+    $notesInput.Trim()
+}
+
+# 5. Surum dosyalarini guncelle
+$bumped = $false
+if ($newVer -ne $curVer -or ($mMainVer.Success -and $mMainVer.Groups[2].Value -ne $newVer) -or ($mTauriVer.Success -and $mTauriVer.Groups[2].Value -ne $newVer) -or ($mCargoVer -and $mCargoVer.Success -and $mCargoVer.Groups[2].Value -ne $newVer)) {
+    if ($mMainVer.Success) {
+        $newMain = $origMain.Remove($mMainVer.Index, $mMainVer.Length).Insert($mMainVer.Index, "$($mMainVer.Groups[1].Value)$newVer$($mMainVer.Groups[3].Value)")
+        [System.IO.File]::WriteAllText($mainPath, $newMain, $utf8NoBom)
+    }
+    if ($mTauriVer.Success) {
+        $newTauri = $origTauri.Remove($mTauriVer.Index, $mTauriVer.Length).Insert($mTauriVer.Index, "$($mTauriVer.Groups[1].Value)$newVer$($mTauriVer.Groups[3].Value)")
+        [System.IO.File]::WriteAllText($tauriPath, $newTauri, $utf8NoBom)
+    }
+    if ($mPkg -and $mPkg.Success -and $mCargoVer -and $mCargoVer.Success) {
+        $pkgBody = $mPkg.Groups[1].Value
+        $newPkgBody = $pkgBody.Remove($mCargoVer.Index, $mCargoVer.Length).Insert($mCargoVer.Index, "$($mCargoVer.Groups[1].Value)$newVer$($mCargoVer.Groups[3].Value)")
+        $newCargo = $origCargo.Remove($mPkg.Groups[1].Index, $mPkg.Groups[1].Length).Insert($mPkg.Groups[1].Index, $newPkgBody)
+        [System.IO.File]::WriteAllText($cargoPath, $newCargo, $utf8NoBom)
+    }
+    $bumped = $true
+    Write-Host "[SURUM] $curVer -> $newVer guncellendi." -ForegroundColor Green
+} else {
+    Write-Host "[SURUM] $newVer ile devam ediliyor." -ForegroundColor Cyan
+}
+
+# 6. Derle
+Write-Host ""
+Write-Host "[DERLEME] cargo tauri build baslatiliyor (LTO asamasinda birkac dakika sessiz bekleyebilir)..." -ForegroundColor Cyan
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& cargo tauri build
+$buildCode = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+
+if ($buildCode -ne 0) {
+    Write-Host "[HATA] cargo tauri build basarisiz oldu (kod: $buildCode)." -ForegroundColor Red
+    if ($bumped) {
+        Restore-VersionFiles -MainPath $mainPath -TauriPath $tauriPath -CargoPath $cargoPath -OrigMain $origMain -OrigTauri $origTauri -OrigCargo $origCargo
+        Write-Host "[GERI ALINDI] Surum dosyalari eski haline donduruldu ($curVer)." -ForegroundColor Yellow
+    }
+    exit 1
+}
+
+# 7. Setup dosyasini bul
+$nsisDir = Join-Path $root "target\release\bundle\nsis"
+$setupExe = Get-ChildItem -LiteralPath $nsisDir -Filter "*_${newVer}_*setup.exe" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+if (-not $setupExe) {
+    $setupExe = Get-ChildItem -LiteralPath $nsisDir -Filter "*setup.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "*$newVer*" } |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+}
+
+if (-not $setupExe) {
+    Write-Host "[HATA] $nsisDir icinde $newVer surumune ait setup.exe bulunamadi." -ForegroundColor Red
+    exit 1
+}
+
+$sizeMb = [math]::Round($setupExe.Length / 1MB, 1)
+Write-Host "[HAZIR] $($setupExe.Name) ($sizeMb MB)" -ForegroundColor Green
+
+if (-not $canUpload) {
+    Write-Host ""
+    Write-Host "[DERLEME TAMAM] Yukleme atlandi. Dosya: $($setupExe.FullName)" -ForegroundColor Yellow
+    Write-Host "GitHub CLI kurup giris yaptiktan sonra tekrar yayinla.bat calistirip 'k' secerek yukleyebilirsin." -ForegroundColor DarkGray
+    exit 0
+}
+
+# 8. Git commit & push
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$branch = "$(& git branch --show-current)".Trim()
+if ([string]::IsNullOrWhiteSpace($branch)) { $branch = "main" }
+
+Write-Host ""
+Write-Host "[GIT] Degisiklikler gonderiliyor ($branch)..." -ForegroundColor Cyan
+& git add -A
+if ($LASTEXITCODE -ne 0) {
+    $ErrorActionPreference = $prevEap
+    Write-Host "[HATA] git add basarisiz." -ForegroundColor Red
+    exit 1
+}
+
+& git diff --cached --quiet
+$hasChanges = ($LASTEXITCODE -ne 0)
+if ($hasChanges) {
+    & git commit -m "Release $tag"
+    if ($LASTEXITCODE -ne 0) {
+        $ErrorActionPreference = $prevEap
+        Write-Host "[HATA] git commit basarisiz." -ForegroundColor Red
+        exit 1
+    }
+} else {
+    Write-Host "[GIT] Commit edilecek yeni kod degisikligi yok." -ForegroundColor DarkGray
+}
+
+& git push origin $branch
+$pushCode = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($pushCode -ne 0) {
+    Write-Host "[HATA] git push basarisiz oldu. Release olusturulmadi." -ForegroundColor Red
+    exit 1
+}
+
+# 9. GitHub Release olustur / guncelle
+$notesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("bdv_notes_{0}.txt" -f $tag)
+[System.IO.File]::WriteAllText($notesFile, $notesText, $utf8NoBom)
+
+$ghCode = 1
+try {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    if ($updateExisting) {
+        Write-Host "[GITHUB] $tag icindeki setup.exe guncelleniyor..." -ForegroundColor Cyan
+        & gh release upload $tag "$($setupExe.FullName)" --repo $repo --clobber
+        $ghCode = $LASTEXITCODE
+        if ($ghCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($notesInput)) {
+            & gh release edit $tag --repo $repo --notes-file $notesFile
+        }
+    } else {
+        Write-Host "[GITHUB] $tag Release olusturuluyor ve $($setupExe.Name) yukleniyor..." -ForegroundColor Cyan
+        & gh release create $tag "$($setupExe.FullName)" --repo $repo --title "Bazen De Video $tag" --notes-file $notesFile --target $branch --latest
+        $ghCode = $LASTEXITCODE
+    }
+    $ErrorActionPreference = $prevEap
+} finally {
+    if (Test-Path -LiteralPath $notesFile) {
+        Remove-Item -LiteralPath $notesFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($ghCode -ne 0) {
+    Write-Host "[HATA] GitHub Release yukleme basarisiz (kod: $ghCode). Dosya hazir: $($setupExe.FullName)" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host ""
+Write-Host "[BASARILI] $tag GitHub'da yayinlandi!" -ForegroundColor Green
+Write-Host "https://github.com/$repo/releases/tag/$tag" -ForegroundColor Cyan
