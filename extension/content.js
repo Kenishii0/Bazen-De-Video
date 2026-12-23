@@ -178,7 +178,6 @@
   }
 
   function applyCustomStyle(wrap) {
-    // Instagram sade ikon ve YouTube Shorts yuvarlak butonları sitenin doğal görünümünü korusun
     if (wrap.classList.contains("bdv-ig-icon") || wrap.classList.contains("bdv-yt-short")) return;
     wrap.style.setProperty("--bdv-blur", `${Number(uiCfg.blur ?? 10)}px`);
     wrap.style.setProperty("--bdv-opacity", String(Math.max(0.35, Math.min(1, Number(uiCfg.opacity ?? 90) / 100))));
@@ -680,6 +679,53 @@
     }
   }
 
+  /* Instagram link doğrulama: /reels/audio/, /reels/videos/ ve çıplak /reels/ adreslerini eler, /reel/KOD/ biçimine çevirir */
+  function extractIgShortcodeUrl(rawUrl) {
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return "";
+    try {
+      const u = new URL(rawUrl, location.origin);
+      if (!/(^|\.)instagram\.com$/i.test(u.hostname)) return "";
+      const p = u.pathname;
+      if (/^\/reels\/(audio|videos|effects|trending|saved)\b/i.test(p) || /^\/reels?\/?$/i.test(p)) return "";
+      const m = p.match(/^\/(?:[^/]+\/)?(reel|reels|p)\/([A-Za-z0-9_-]{5,})(?:\/|$)/i);
+      if (!m) return "";
+      const code = m[2];
+      if (/^(audio|videos|effects|trending|saved)$/i.test(code)) return "";
+      const kind = m[1].toLowerCase() === "p" ? "p" : "reel";
+      return `https://www.instagram.com/${kind}/${code}/`;
+    } catch {
+      return "";
+    }
+  }
+
+  function findBestIgShortcodeInScope(scope, refEl) {
+    if (!scope || scope === document.body || scope === document.documentElement) return "";
+    const rr = refEl?.getBoundingClientRect?.() || { top: 0, height: 0 };
+    const refMidY = rr.top + rr.height / 2;
+    const byUrl = new Map();
+
+    scope.querySelectorAll("a[href]").forEach((a) => {
+      const normalized = extractIgShortcodeUrl(a.href);
+      if (!normalized) return;
+      const hasTime = Boolean(a.querySelector("time"));
+      const ar = a.getBoundingClientRect();
+      const dist = rr.height > 0 && ar.height > 0 ? Math.abs((ar.top + ar.height / 2) - refMidY) : 99999;
+      const prev = byUrl.get(normalized);
+      if (!prev) {
+        byUrl.set(normalized, { url: normalized, hasTime, dist });
+      } else {
+        prev.hasTime = prev.hasTime || hasTime;
+        prev.dist = Math.min(prev.dist, dist);
+      }
+    });
+
+    if (byUrl.size === 0) return "";
+    const items = Array.from(byUrl.values());
+    if (items.length === 1) return items[0].url;
+    items.sort((a, b) => (Number(b.hasTime) - Number(a.hasTime)) || (a.dist - b.dist));
+    return items[0].url;
+  }
+
   function isGifMedia(el) {
     if (!el) return false;
     if (el.tagName === "IMG") return /\.gif(\?|$)/i.test(el.currentSrc || el.src || "");
@@ -756,10 +802,19 @@
       return pl ? `https://www.reddit.com${pl}` : directMediaSrc(video) || location.href;
     }
     if (host.includes("instagram.com")) {
-      const card = extraCard || video.closest("article");
-      const postLink = card?.querySelector('a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"]')?.href;
-      if (postLink) return postLink.split("?")[0];
-      if (/^\/(reel|reels|p)\/[^/]+/.test(location.pathname)) return location.href.split("?")[0];
+      const locShort = extractIgShortcodeUrl(location.href);
+      const card = extraCard || video.closest("article, div[role='dialog']");
+      const inValidScope = card && card !== document.body && card !== document.documentElement;
+
+      if (inValidScope && card.tagName === "ARTICLE") {
+        const scoped = findBestIgShortcodeInScope(card, video);
+        if (scoped) return scoped;
+      }
+      if (locShort) return locShort;
+      if (inValidScope) {
+        const scoped = findBestIgShortcodeInScope(card, video);
+        if (scoped) return scoped;
+      }
       return directMediaSrc(video) || "";
     }
     if (host.includes("rule34")) return resolveRule34Url(video);
@@ -798,7 +853,7 @@
     bar.appendChild(createButton(() => location.href, { ytMain: true }));
   }
 
-  /* --- 1b. YouTube Shorts (sağ dikey Beğen/Yorum/Paylaş sütunu) --- */
+  /* --- 1b. YouTube Shorts --- */
   function getShortsActionContainer(reel) {
     const candidates = [
       reel.querySelector("reel-action-bar-view-model #button-bar"),
@@ -865,7 +920,7 @@
     return injectedAny;
   }
 
-  /* --- Instagram yardımcıları (aria-label + <title> destekli) --- */
+  /* --- Instagram yardımcıları --- */
   function findIgActionControls(root, pattern, { onlySvg = false } = {}) {
     const out = [];
     const seen = new Set();
@@ -928,7 +983,7 @@
     }
   }
 
-  /* --- 2. Instagram Akışı (Kaydet SVG'sinin hemen solunda, aynı satırda) --- */
+  /* --- 2. Instagram Akışı --- */
   function injectInstagramFeedBar() {
     refreshIgFeedIcons();
     let injectedAny = false;
@@ -976,7 +1031,7 @@
     return injectedAny;
   }
 
-  /* --- 3. Instagram Reels (Sağ dikey ikon sütunu: Paylaş ile Kaydet arasında) --- */
+  /* --- 3. Instagram Reels --- */
   function injectInstagramReelsBar() {
     const videos = Array.from(document.querySelectorAll("video"));
     const allSaves = findIgSaveControls(document);
@@ -987,7 +1042,6 @@
       const vr = video.getBoundingClientRect();
       if (vr.width < 150 || vr.height < 180) return;
 
-      // Görünür video için sağ sütundaki Kaydet ikonunu koordinatla eşleştir (derinlik sınırı yok)
       let saveBtn = allSaves.find((b) => {
         const br = b.getBoundingClientRect();
         return br.left >= vr.right - 80 && br.left <= vr.right + 180 && br.top >= vr.top - 60 && br.bottom <= vr.bottom + 100;
@@ -1022,7 +1076,6 @@
       }
       if (!col || col === document.body) return;
 
-      // Bu sütun zaten enjekte edilmişse video üzerindeki olası eski overlay'i temizle
       if (col.querySelector(".bdv-ig-reel")) {
         const oldOv = videoOverlays.get(video);
         if (oldOv) { oldOv.remove(); videoOverlays.delete(video); }
@@ -1087,7 +1140,7 @@
     return injectedAny;
   }
 
-  /* --- 5. Reddit (Shadow DOM uyumlu shreddit-post + old.reddit) --- */
+  /* --- 5. Reddit --- */
   function findRedditShareInPost(post) {
     const candidates = queryAllDeep(
       post,
@@ -1216,7 +1269,7 @@
     return true;
   }
 
-  /* --- Yedek / elle konumlandırma overlay (tıklama kalkanının üstüne çıkar) --- */
+  /* --- Yedek / elle konumlandırma overlay --- */
   function findAnchorParent(el) {
     let p = el.parentElement;
     for (let i = 0; i < 3 && p; i++) {

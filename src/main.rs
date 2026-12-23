@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.10";
+const CURRENT_VERSION: &str = "1.12.11";
 const GITHUB_REPO: &str = "Kenishii0/Bazen-De-Video";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 
@@ -87,6 +87,25 @@ struct UpdateCheckResult {
     notes: String,
 }
 
+#[derive(Default)]
+struct VideoMeta {
+    vcodec: String,
+    pix_fmt: String,
+    width: u32,
+    height: u32,
+    acodec: Option<String>,
+}
+
+impl VideoMeta {
+    fn short_side(&self) -> u32 {
+        match (self.width, self.height) {
+            (0, h) => h,
+            (w, 0) => w,
+            (w, h) => w.min(h),
+        }
+    }
+}
+
 fn silent_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -102,6 +121,19 @@ fn app_data_dir() -> PathBuf {
 
 fn app_bin_dir() -> PathBuf {
     app_data_dir().join("bin")
+}
+
+fn find_cookies_file() -> Option<PathBuf> {
+    let cand = app_data_dir().join("cookies.txt");
+    if cand
+        .metadata()
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+    {
+        Some(cand)
+    } else {
+        None
+    }
 }
 
 fn bundled_bin_dirs() -> Vec<PathBuf> {
@@ -268,39 +300,160 @@ fn is_direct_gif_url(url: &str) -> bool {
     base.ends_with(".gif")
 }
 
-fn probe_video_info(ffprobe_path: &Path, file_path: &Path) -> Option<(String, u32)> {
+fn is_audio_ext_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "m4a" | "mp3" | "opus" | "ogg" | "aac" | "wav" | "flac"
+    )
+}
+
+fn parse_moved_path(line: &str) -> Option<PathBuf> {
+    let rest = line.strip_prefix("[MoveFiles] Moving file ")?;
+    let (_, dst_part) = rest.rsplit_once("\" to \"")?;
+    let dst = dst_part.strip_suffix('"')?;
+    if dst.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(dst))
+    }
+}
+
+fn is_invalid_ig_collection_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if !lower.contains("instagram.com/") {
+        return false;
+    }
+    let after_scheme = lower.split_once("://").map(|(_, r)| r).unwrap_or(&lower);
+    let path_raw = match after_scheme.find('/') {
+        Some(idx) => &after_scheme[idx..],
+        None => return false,
+    };
+    let path_only = path_raw.split('?').next().unwrap_or(path_raw);
+    let path_only = path_only.split('#').next().unwrap_or(path_only);
+    let path_only = path_only.trim_end_matches('/');
+    path_only == "/reels"
+        || path_only == "/reel"
+        || path_only.starts_with("/reels/audio")
+        || path_only.starts_with("/reels/videos")
+        || path_only.starts_with("/reels/effects")
+        || path_only.starts_with("/reels/trending")
+        || path_only.starts_with("/reels/saved")
+}
+
+fn normalize_instagram_url(url: &str) -> String {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.contains("instagram.com/") {
+        return trimmed.to_string();
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let path_raw = match after_scheme.find('/') {
+        Some(idx) => &after_scheme[idx..],
+        None => return trimmed.to_string(),
+    };
+    let path_only = path_raw.split('?').next().unwrap_or(path_raw);
+    let path_only = path_only.split('#').next().unwrap_or(path_only);
+    let segs: Vec<&str> = path_only.split('/').filter(|s| !s.is_empty()).collect();
+
+    let pair = if segs.len() >= 2
+        && matches!(segs[0].to_ascii_lowercase().as_str(), "reel" | "reels" | "p")
+    {
+        Some((segs[0].to_ascii_lowercase(), segs[1]))
+    } else if segs.len() >= 3
+        && matches!(segs[1].to_ascii_lowercase().as_str(), "reel" | "reels" | "p")
+    {
+        Some((segs[1].to_ascii_lowercase(), segs[2]))
+    } else {
+        None
+    };
+
+    if let Some((kind, code)) = pair {
+        let code_lower = code.to_ascii_lowercase();
+        if code.len() >= 5
+            && !matches!(
+                code_lower.as_str(),
+                "audio" | "videos" | "effects" | "trending" | "saved"
+            )
+            && code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            let norm_kind = if kind == "p" { "p" } else { "reel" };
+            return format!("https://www.instagram.com/{}/{}/", norm_kind, code);
+        }
+    }
+    trimmed.to_string()
+}
+
+fn probe_video_meta(ffprobe_path: &Path, file_path: &Path) -> Option<VideoMeta> {
     if !ffprobe_path.exists() || !file_path.exists() {
         return None;
     }
-    let out = silent_cmd(ffprobe_path)
+
+    let v_out = silent_cmd(ffprobe_path)
         .args([
             "-v",
             "error",
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=codec_name,height",
+            "stream=codec_name,pix_fmt,width,height",
             "-of",
             "default=noprint_wrappers=1",
-            &file_path.to_string_lossy(),
         ])
+        .arg(file_path)
         .output()
         .ok()?;
-    if !out.status.success() {
+    if !v_out.status.success() {
         return None;
     }
-    let txt = String::from_utf8_lossy(&out.stdout);
-    let mut codec = String::new();
-    let mut height: u32 = 0;
-    for line in txt.lines() {
+
+    let mut meta = VideoMeta::default();
+    let v_txt = String::from_utf8_lossy(&v_out.stdout);
+    for line in v_txt.lines() {
         let trimmed = line.trim();
         if let Some(v) = trimmed.strip_prefix("codec_name=") {
-            codec = v.trim().to_ascii_lowercase();
+            meta.vcodec = v.trim().to_ascii_lowercase();
+        } else if let Some(v) = trimmed.strip_prefix("pix_fmt=") {
+            meta.pix_fmt = v.trim().to_ascii_lowercase();
+        } else if let Some(v) = trimmed.strip_prefix("width=") {
+            meta.width = v.trim().parse::<u32>().unwrap_or(0);
         } else if let Some(v) = trimmed.strip_prefix("height=") {
-            height = v.trim().parse::<u32>().unwrap_or(0);
+            meta.height = v.trim().parse::<u32>().unwrap_or(0);
         }
     }
-    Some((codec, height))
+
+    if let Ok(a_out) = silent_cmd(ffprobe_path)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(file_path)
+        .output()
+    {
+        if a_out.status.success() {
+            let a_txt = String::from_utf8_lossy(&a_out.stdout).trim().to_ascii_lowercase();
+            if !a_txt.is_empty() {
+                meta.acodec = Some(a_txt.lines().next().unwrap_or("").trim().to_string());
+            }
+        }
+    }
+
+    Some(meta)
 }
 
 fn transcode_to_h264(
@@ -308,6 +461,9 @@ fn transcode_to_h264(
     bridge_status: Option<&SharedBridgeStatus>,
     ffmpeg_path: &Path,
     input_path: &Path,
+    copy_video: bool,
+    copy_audio: bool,
+    has_audio: bool,
 ) -> Result<PathBuf, String> {
     let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
     let stem = input_path
@@ -318,42 +474,78 @@ fn transcode_to_h264(
     let final_out = parent.join(format!("{}.mp4", stem));
     let bak = parent.join(format!("{}_orig_bak", stem));
 
+    let stage_text = if !copy_video {
+        "H.264'e çevriliyor..."
+    } else if has_audio && !copy_audio {
+        "Ses AAC'ye çevriliyor..."
+    } else {
+        "MP4 kapsayıcıya alınıyor..."
+    };
+
     if let Some(st) = bridge_status {
         if let Ok(mut g) = st.lock() {
-            g.stage = "H.264'e çevriliyor...".to_string();
+            g.stage = stage_text.to_string();
             g.percent = 97.0;
         }
     }
-    emit_progress(app, "download", "H.264'e çevriliyor...", 97.0, "-", "-");
+    emit_progress(app, "download", stage_text, 97.0, "-", "-");
 
-    let status = silent_cmd(ffmpeg_path)
-        .args([
-            "-y",
-            "-i",
-            &input_path.to_string_lossy(),
+    let mut cmd = silent_cmd(ffmpeg_path);
+    cmd.args(["-y", "-i"]).arg(input_path);
+    cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
+
+    if copy_video {
+        cmd.args(["-c:v", "copy"]);
+    } else {
+        cmd.args([
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
             "-crf",
-            "22",
+            "21",
             "-pix_fmt",
             "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            &tmp_out.to_string_lossy(),
-        ])
-        .status()
+            "-profile:v",
+            "high",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        ]);
+    }
+
+    if has_audio {
+        if copy_audio {
+            cmd.args(["-c:a", "copy"]);
+        } else {
+            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        }
+    }
+
+    cmd.args(["-movflags", "+faststart"]).arg(&tmp_out);
+
+    let output = cmd
+        .output()
         .map_err(|e| format!("ffmpeg dönüştürme başlatılamadı: {}", e))?;
 
     let ok_size = tmp_out.metadata().map(|m| m.len() > 0).unwrap_or(false);
-    if !status.success() || !ok_size {
+    if !output.status.success() || !ok_size {
         let _ = fs::remove_file(&tmp_out);
-        return Err("Video H.264 formatına dönüştürülemedi.".to_string());
+        let err_raw = String::from_utf8_lossy(&output.stderr);
+        let err_trim = err_raw.trim();
+        let err_tail = if err_trim.len() > 300 {
+            let mut idx = err_trim.len() - 300;
+            while idx < err_trim.len() && !err_trim.is_char_boundary(idx) {
+                idx += 1;
+            }
+            &err_trim[idx..]
+        } else {
+            err_trim
+        };
+        return Err(if err_tail.is_empty() {
+            "Video H.264 formatına dönüştürülemedi.".to_string()
+        } else {
+            format!("Video H.264 formatına dönüştürülemedi: {}", err_tail)
+        });
     }
 
     if final_out.exists() {
@@ -412,11 +604,20 @@ fn run_download_local(
     fps: String,
     bitrate: String,
 ) -> Result<String, String> {
-    let url = url.trim().to_string();
-    if url.is_empty() {
+    let raw_url = url.trim().to_string();
+    if raw_url.is_empty() {
         append_log("WARN", &format!("[{}] Boş link ile indirme denendi.", source));
         return Err("Lütfen bir video linki yapıştır.".to_string());
     }
+
+    if is_invalid_ig_collection_url(&raw_url) {
+        let err_msg = "Geçersiz Instagram Reels sayfa/ses linki yakalandı. Videonun kendi linkiyle (/reel/KOD/) tekrar dene.".to_string();
+        append_log("WARN", &format!("[{}] Geçersiz IG linki: {}", source, raw_url));
+        set_bridge_error(bridge_status, &err_msg);
+        return Err(err_msg);
+    }
+
+    let url = normalize_instagram_url(&raw_url);
 
     let fmt_norm = match format.trim().to_ascii_lowercase().as_str() {
         "audio" => "audio",
@@ -485,6 +686,7 @@ fn run_download_local(
 
     let ytdlp_path = dir.join("yt-dlp.exe");
     let deno_opt = find_deno_path(&dir);
+    let cookies_opt = find_cookies_file();
     let ffmpeg_path = dir.join("ffmpeg.exe");
     let ffprobe_path = dir.join("ffprobe.exe");
     let has_ffmpeg = ffmpeg_path.exists();
@@ -537,6 +739,10 @@ fn run_download_local(
         cmd.args(["--js-runtimes", &format!("deno:{}", deno_path.display())]);
     }
 
+    if let Some(ref cookies_path) = cookies_opt {
+        cmd.arg("--cookies").arg(cookies_path);
+    }
+
     let selected_fmt_log: String;
 
     if fmt_norm == "audio" {
@@ -556,9 +762,13 @@ fn run_download_local(
             &url,
         ]);
     } else if is_gif {
-        let fmt_expr = "bv*[vcodec^=avc][height<=720]+ba[acodec^=mp4a]/bv*[vcodec!=none][ext=mp4]+ba[ext=m4a]/b[vcodec!=none][ext=mp4]/bv*[vcodec!=none]+ba/b[vcodec!=none]";
-        selected_fmt_log = fmt_expr.to_string();
+        let target_res = if quality == "480" { "480" } else { "720" };
+        let sort_expr = format!("res:{},vcodec:h264,acodec:aac,ext:mp4:m4a", target_res);
+        let fmt_expr = "bv*[vcodec!=none]+ba/b[vcodec!=none]/bv*[vcodec!=none]";
+        selected_fmt_log = format!("-S {} -f {}", sort_expr, fmt_expr);
         cmd.args([
+            "-S",
+            &sort_expr,
             "-f",
             fmt_expr,
             "--merge-output-format",
@@ -568,43 +778,28 @@ fn run_download_local(
             &url,
         ]);
     } else {
-        let mut filters = String::new();
-        if matches!(
-            quality.as_str(),
-            "2160" | "1440" | "1080" | "720" | "480" | "360"
-        ) {
-            filters.push_str(&format!("[height<={}]", quality));
-        }
-        if matches!(fps.as_str(), "60" | "30") {
-            filters.push_str(&format!("[fps<={}]", fps));
-        }
-
-        let fmt_expr = if !has_ffmpeg {
-            if filters.is_empty() {
-                "b[vcodec!=none][ext=mp4]/b[vcodec!=none]".to_string()
-            } else {
-                format!(
-                    "b[vcodec!=none][ext=mp4]{0}/b[vcodec!=none]{0}/b[vcodec!=none][ext=mp4]/b[vcodec!=none]",
-                    filters
-                )
+        // -S içindeki res: kısa kenarı baz alır (dikey 1080x1920 Reels dahil doğru seçer)
+        let sort_expr = match (quality.as_str(), fps.as_str()) {
+            (q @ ("2160" | "1440" | "1080" | "720" | "480" | "360"), f @ ("60" | "30")) => {
+                format!("res:{},fps:{},vcodec:h264,acodec:aac,ext:mp4:m4a", q, f)
             }
-        } else if matches!(quality.as_str(), "1080" | "720" | "480" | "360") {
-            // 1080p ve altında Windows oynatıcılarda siyah ekran/sadece ses olmasın diye avc/h264 + AAC öncelikli, tüm yedeklerde görüntü zorunlu
-            format!(
-                "bv*[vcodec^=avc]{0}+ba[acodec^=mp4a]/bv*[vcodec^=h264]{0}+ba[acodec^=mp4a]/bv*[vcodec^=avc]{0}+ba/bv*[vcodec^=h264]{0}+ba/b[vcodec^=avc][acodec!=none]{0}/b[vcodec^=h264][acodec!=none]{0}/bv*[vcodec!=none][ext=mp4]{0}+ba[ext=m4a]/bv*[vcodec!=none]{0}+ba/b[vcodec!=none]{0}/bv*[vcodec!=none]+ba/b[vcodec!=none]",
-                filters
-            )
-        } else if filters.is_empty() {
-            "bv*[vcodec!=none][ext=mp4]+ba[ext=m4a]/bv*[vcodec!=none]+ba/b[vcodec!=none]".to_string()
-        } else {
-            format!(
-                "bv*[vcodec!=none][ext=mp4]{0}+ba[ext=m4a]/bv*[vcodec!=none]{0}+ba/b[vcodec!=none]{0}/bv*[vcodec!=none]+ba/b[vcodec!=none]",
-                filters
-            )
+            (q @ ("2160" | "1440" | "1080" | "720" | "480" | "360"), _) => {
+                format!("res:{},vcodec:h264,fps,acodec:aac,ext:mp4:m4a", q)
+            }
+            (_, f @ ("60" | "30")) => {
+                format!("res,fps:{},vcodec:h264,acodec:aac,ext:mp4:m4a", f)
+            }
+            _ => "res,fps,vcodec:h264,acodec:aac,ext:mp4:m4a".to_string(),
         };
 
-        selected_fmt_log = fmt_expr.clone();
-        cmd.args(["-f", &fmt_expr]);
+        let fmt_expr = if !has_ffmpeg {
+            "b[vcodec!=none][ext=mp4]/b[vcodec!=none]"
+        } else {
+            "bv*[vcodec!=none]+ba/b[vcodec!=none]/bv*[vcodec!=none]"
+        };
+
+        selected_fmt_log = format!("-S {} -f {}", sort_expr, fmt_expr);
+        cmd.args(["-S", &sort_expr, "-f", fmt_expr]);
         if has_ffmpeg {
             cmd.args(["--merge-output-format", "mp4"]);
         }
@@ -614,7 +809,7 @@ fn run_download_local(
     append_log(
         "INFO",
         &format!(
-            "[{}] İndirme başlatıldı: format={} quality={} fps={} bitrate={} ffmpeg={} ffprobe={} deno={} dir={} fmt={} url={}",
+            "[{}] İndirme başlatıldı: format={} quality={} fps={} bitrate={} ffmpeg={} ffprobe={} deno={} cookies={} dir={} fmt={} url={}",
             source,
             fmt_norm,
             quality,
@@ -623,6 +818,7 @@ fn run_download_local(
             has_ffmpeg,
             ffprobe_path.exists(),
             has_deno,
+            cookies_opt.is_some(),
             dir.display(),
             selected_fmt_log,
             url
@@ -655,7 +851,9 @@ fn run_download_local(
         err_text
     });
 
-    let mut last_downloaded_path: Option<PathBuf> = None;
+    let mut merged_path: Option<PathBuf> = None;
+    let mut last_video_dest_path: Option<PathBuf> = None;
+    let mut last_dest_path: Option<PathBuf> = None;
 
     if let Some(out) = stdout {
         let reader = BufReader::new(out);
@@ -663,6 +861,7 @@ fn run_download_local(
             if line.contains("Downloading 1 format")
                 || line.contains("[Merger]")
                 || line.contains("[VideoRemuxer]")
+                || line.contains("[MoveFiles]")
                 || line.contains("Destination:")
             {
                 append_log("INFO", &format!("[{}] yt-dlp: {}", source, line.trim()));
@@ -670,16 +869,33 @@ fn run_download_local(
 
             if let Some(rest) = line.strip_prefix("[Merger] Merging formats into \"") {
                 if let Some(p) = rest.strip_suffix('"') {
-                    last_downloaded_path = Some(PathBuf::from(p));
+                    merged_path = Some(PathBuf::from(p));
+                }
+            } else if let Some(p) = parse_moved_path(&line) {
+                merged_path = Some(p);
+            } else if line.contains("[VideoRemuxer]") {
+                if let Some(idx) = line.find("Destination: ") {
+                    let p = line[idx + "Destination: ".len()..].trim();
+                    if !p.is_empty() {
+                        merged_path = Some(PathBuf::from(p));
+                    }
                 }
             } else if let Some(idx) = line.find("Destination: ") {
                 let p = line[idx + "Destination: ".len()..].trim();
                 if !p.is_empty() {
-                    last_downloaded_path = Some(PathBuf::from(p));
+                    let pb = PathBuf::from(p);
+                    if !is_audio_ext_path(&pb) {
+                        last_video_dest_path = Some(pb.clone());
+                    }
+                    last_dest_path = Some(pb);
                 }
             } else if let Some(rest) = line.strip_prefix("[download] ") {
                 if let Some(p) = rest.strip_suffix(" has already been downloaded") {
-                    last_downloaded_path = Some(PathBuf::from(p.trim()));
+                    let pb = PathBuf::from(p.trim());
+                    if !is_audio_ext_path(&pb) {
+                        last_video_dest_path = Some(pb.clone());
+                    }
+                    last_dest_path = Some(pb);
                 }
             }
 
@@ -790,21 +1006,29 @@ fn run_download_local(
             }
         }
 
+        let resolved_downloaded = merged_path
+            .filter(|p| p.exists())
+            .or_else(|| last_video_dest_path.filter(|p| p.exists()))
+            .or_else(|| {
+                last_dest_path.map(|p| {
+                    if !p.exists() && p.with_extension("mp4").exists() {
+                        p.with_extension("mp4")
+                    } else {
+                        p
+                    }
+                })
+            });
+
         let mut extra_note = String::new();
         if fmt_norm == "video" {
-            if let Some(ref downloaded_path) = last_downloaded_path {
+            if let Some(ref downloaded_path) = resolved_downloaded {
                 let ext = downloaded_path
                     .extension()
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                let is_audio_ext = matches!(
-                    ext.as_str(),
-                    "m4a" | "mp3" | "opus" | "ogg" | "aac" | "wav" | "flac"
-                );
-                let probed = probe_video_info(&ffprobe_path, downloaded_path);
 
-                if is_audio_ext {
+                if is_audio_ext_path(downloaded_path) {
                     let err_msg = format!(
                         "Bu video sadece ses olarak indi (.{}). yt-dlp güncel olmayabilir veya bu linkte görüntü akışı yok.",
                         ext
@@ -822,8 +1046,9 @@ fn run_download_local(
                     return Err(err_msg);
                 }
 
+                let probed = probe_video_meta(&ffprobe_path, downloaded_path);
                 match probed {
-                    Some((ref vcodec, _)) if vcodec.is_empty() => {
+                    Some(ref meta) if meta.vcodec.is_empty() => {
                         let err_msg = "İndirilen dosyada görüntü akışı bulunamadı (sadece ses indi). yt-dlp'yi güncelleyip tekrar dene.".to_string();
                         append_log(
                             "ERROR",
@@ -836,56 +1061,99 @@ fn run_download_local(
                         set_bridge_error(bridge_status, &err_msg);
                         return Err(err_msg);
                     }
-                    Some((ref vcodec, height)) if vcodec != "h264" => {
-                        append_log(
-                            "WARN",
-                            &format!(
-                                "[{}] H.264 dışı kodek algılandı: video={} {}p path={}",
-                                source,
-                                vcodec,
-                                height,
-                                downloaded_path.display()
-                            ),
-                        );
-                        if has_ffmpeg && height > 0 && height <= 1080 {
-                            match transcode_to_h264(app, bridge_status, &ffmpeg_path, downloaded_path) {
-                                Ok(new_path) => {
-                                    append_log(
-                                        "INFO",
-                                        &format!(
-                                            "[{}] H.264'e dönüştürüldü: {}",
-                                            source,
-                                            new_path.display()
-                                        ),
-                                    );
-                                    extra_note = format!(" ({} → H.264'e çevrildi)", vcodec);
-                                }
-                                Err(e) => {
-                                    append_log("WARN", &format!("[{}] {}", source, e));
-                                    extra_note = format!(
-                                        " (kodek: {} — siyah açılırsa VLC ile aç)",
-                                        vcodec
-                                    );
-                                }
-                            }
-                        } else {
-                            extra_note = format!(
-                                " (kodek: {} — görüntü gelmezse 1080p seç veya VLC ile aç)",
-                                vcodec
+                    Some(ref meta) => {
+                        let short_side = meta.short_side();
+                        let video_ok = meta.vcodec == "h264" && meta.pix_fmt == "yuv420p";
+                        let has_audio = meta.acodec.is_some();
+                        let audio_ok = match meta.acodec.as_deref() {
+                            None => true,
+                            Some("aac") => true,
+                            Some(_) => false,
+                        };
+                        let ext_ok = ext == "mp4";
+
+                        if video_ok && audio_ok && ext_ok {
+                            append_log(
+                                "INFO",
+                                &format!(
+                                    "[{}] Dosya doğrulandı: video={}/{} {}x{} ses={} path={}",
+                                    source,
+                                    meta.vcodec,
+                                    meta.pix_fmt,
+                                    meta.width,
+                                    meta.height,
+                                    meta.acodec.as_deref().unwrap_or("yok"),
+                                    downloaded_path.display()
+                                ),
                             );
+                        } else {
+                            append_log(
+                                "WARN",
+                                &format!(
+                                    "[{}] Uyumsuz akış algılandı: video={}/{} {}x{} ses={} ext={} path={}",
+                                    source,
+                                    meta.vcodec,
+                                    meta.pix_fmt,
+                                    meta.width,
+                                    meta.height,
+                                    meta.acodec.as_deref().unwrap_or("yok"),
+                                    ext,
+                                    downloaded_path.display()
+                                ),
+                            );
+
+                            let can_transcode_video = short_side > 0 && short_side <= 1080;
+                            if has_ffmpeg && (video_ok || can_transcode_video) {
+                                match transcode_to_h264(
+                                    app,
+                                    bridge_status,
+                                    &ffmpeg_path,
+                                    downloaded_path,
+                                    video_ok,
+                                    audio_ok,
+                                    has_audio,
+                                ) {
+                                    Ok(new_path) => {
+                                        append_log(
+                                            "INFO",
+                                            &format!(
+                                                "[{}] MP4/H.264 uyumlu hale getirildi: {}",
+                                                source,
+                                                new_path.display()
+                                            ),
+                                        );
+                                        if !video_ok && !audio_ok {
+                                            extra_note = format!(" ({} → H.264/AAC'ye çevrildi)", meta.vcodec);
+                                        } else if !video_ok {
+                                            extra_note = format!(
+                                                " ({}/{} → H.264 yuv420p'ye çevrildi)",
+                                                meta.vcodec,
+                                                if meta.pix_fmt.is_empty() { "?" } else { &meta.pix_fmt }
+                                            );
+                                        } else if !audio_ok {
+                                            extra_note = format!(
+                                                " (ses {} → AAC'ye çevrildi)",
+                                                meta.acodec.as_deref().unwrap_or("?")
+                                            );
+                                        } else {
+                                            extra_note = " (MP4 kapsayıcıya alındı)".to_string();
+                                        }
+                                    }
+                                    Err(e) => {
+                                        append_log("WARN", &format!("[{}] {}", source, e));
+                                        extra_note = format!(
+                                            " (kodek: {} — siyah açılırsa VLC ile aç)",
+                                            meta.vcodec
+                                        );
+                                    }
+                                }
+                            } else {
+                                extra_note = format!(
+                                    " (kodek: {} {}p — görüntü gelmezse 1080p seç veya VLC ile aç)",
+                                    meta.vcodec, short_side
+                                );
+                            }
                         }
-                    }
-                    Some((ref vcodec, height)) => {
-                        append_log(
-                            "INFO",
-                            &format!(
-                                "[{}] Dosya doğrulandı: video={} {}p path={}",
-                                source,
-                                vcodec,
-                                height,
-                                downloaded_path.display()
-                            ),
-                        );
                     }
                     None => {
                         append_log(
@@ -1187,7 +1455,7 @@ async fn check_for_update() -> Result<UpdateCheckResult, String> {
 
     if !output.status.success() && (status_line.is_empty() || status_line == "000") {
         append_log("WARN", &format!("GitHub güncelleme kontrol hatası: çıkış={}", output.status));
-        return Err("GitHub'a ulaşılamadı. nternet bağlantını kontrol et.".to_string());
+        return Err("GitHub'a ulaşılamadı. İnternet bağlantını kontrol et.".to_string());
     }
 
     match status_line {
@@ -1325,6 +1593,7 @@ async fn install_update(app: AppHandle, download_url: String) -> Result<String, 
 
     Ok("Kurulum başlatıldı, uygulama kapanıyor...".to_string())
 }
+
 #[tauri::command]
 async fn install_local_ytdlp(app: AppHandle, include_deno: Option<bool>) -> Result<String, String> {
     let want_deno = include_deno.unwrap_or(false);
