@@ -56,7 +56,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse({
           ok: false,
           offline: true,
-          error: "Bazen De Video masaüstü uygulaması kapalı.",
+          error: "Şipşak masaüstü uygulaması kapalı.",
         });
       });
     return true;

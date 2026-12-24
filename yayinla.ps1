@@ -3,7 +3,7 @@ $root = $PSScriptRoot
 Set-Location -LiteralPath $root
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$defaultRepo = "Kenishii0/Bazen-De-Video"
+$defaultRepo = "Kenishii0/Sipsak"
 
 function Has-Cmd([string]$Name) {
     return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
@@ -43,7 +43,7 @@ function Restore-VersionFiles {
     }
 }
 
-Write-Host "=== Bazen De Video - Derle & GitHub Release Yayinla ===" -ForegroundColor Cyan
+Write-Host "=== Sipsak - Derle & GitHub Release Yayinla ===" -ForegroundColor Cyan
 
 if (-not (Has-Cmd "cargo")) {
     Write-Host "[HATA] cargo bulunamadi." -ForegroundColor Red
@@ -72,9 +72,9 @@ if (Test-Path -LiteralPath (Join-Path $binDir "deno.exe")) {
 }
 
 # 2. Acik uygulama kontrolu
-$running = Get-Process -Name "Bazen De Video" -ErrorAction SilentlyContinue
+$running = Get-Process -Name "$([char]0x015E)ip$([char]0x015F)ak","video_indirici_desktop" -ErrorAction SilentlyContinue
 if ($running) {
-    $killAns = Read-Host "Bazen De Video su an acik (dosya kilidi olabilir). Kapatilsin mi? (E/H)"
+    $killAns = Read-Host "Sipsak su an acik (dosya kilidi olabilir). Kapatilsin mi? (E/H)"
     if ($killAns -match '^[Ee]$') {
         $running | Stop-Process -Force
         Start-Sleep -Milliseconds 500
@@ -178,7 +178,7 @@ if ($canUpload -and (Test-GhReleaseExists -Tag $tag -Repo $repo)) {
 
 $notesInput = Read-Host "Surum notu (bos birakilirsa varsayilan metin yazilir)"
 $notesText = if ([string]::IsNullOrWhiteSpace($notesInput)) {
-    "Bazen De Video $tag - G$([char]0x00FC)ncel s$([char]0x00FC)r$([char]0x00FC)m."
+    "$([char]0x015E)ip$([char]0x015F)ak $tag - G$([char]0x00FC)ncel s$([char]0x00FC)r$([char]0x00FC)m."
 } else {
     $notesInput.Trim()
 }
@@ -304,7 +304,7 @@ try {
         }
     } else {
         Write-Host "[GITHUB] $tag Release olusturuluyor ve $($setupExe.Name) yukleniyor..." -ForegroundColor Cyan
-        & gh release create $tag "$($setupExe.FullName)" --repo $repo --title "Bazen De Video $tag" --notes-file $notesFile --target $branch --latest
+        & gh release create $tag "$($setupExe.FullName)" --repo $repo --title "$([char]0x015E)ip$([char]0x015F)ak $tag" --notes-file $notesFile --target $branch --latest
         $ghCode = $LASTEXITCODE
     }
     $ErrorActionPreference = $prevEap

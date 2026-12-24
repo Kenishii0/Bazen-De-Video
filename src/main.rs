@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.23";
+const CURRENT_VERSION: &str = "1.12.24";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -1090,7 +1090,7 @@ fn transcode_or_trim_video(
     let stem = input_path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "BazenDeVideo".to_string());
+        .unwrap_or_else(|| "Sipsak".to_string());
     let tmp_out = parent.join(format!("{}_bdv_tmp.mp4", stem));
     let final_out = parent.join(format!("{}.mp4", stem));
     let bak = parent.join(format!("{}_orig_bak", stem));
@@ -1222,7 +1222,7 @@ fn trim_audio_file(
     let stem = input_path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "BazenDeVideo".to_string());
+        .unwrap_or_else(|| "Sipsak".to_string());
     let tmp_out = parent.join(format!("{}_trim_tmp.mp3", stem));
     let bak = parent.join(format!("{}_orig_bak.mp3", stem));
 
@@ -2824,7 +2824,7 @@ async fn check_for_update() -> Result<UpdateCheckResult, String> {
     }
 
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
-    let ua = format!("BazenDeVideo/{}", CURRENT_VERSION);
+    let ua = format!("Sipsak/{}", CURRENT_VERSION);
     let output = silent_cmd("curl.exe")
         .args([
             "-sSL",
@@ -2949,7 +2949,7 @@ async fn install_update(app: AppHandle, download_url: String) -> Result<String, 
     let setup_path = std::env::temp_dir().join("Sipsak-Update.exe");
     let _ = fs::remove_file(&setup_path);
 
-    let ua = format!("BazenDeVideo/{}", CURRENT_VERSION);
+    let ua = format!("Sipsak/{}", CURRENT_VERSION);
     let status = silent_cmd("curl.exe")
         .args([
             "-fsSL",
