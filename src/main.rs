@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.24";
+const CURRENT_VERSION: &str = "1.12.25";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -116,6 +116,9 @@ struct DownloadOptions {
     sub_lang: String,
     sub_mode: String, // "none" | "file" | "embed"
     sub_auto: bool,
+    compress_enabled: bool,
+    compress_preset: String, // "crf23" | "crf28" | "crf32" | "target_mb"
+    compress_target_mb: u32,
     source: String,
 }
 
@@ -177,6 +180,12 @@ struct BridgeDownloadReq {
     sub_mode: Option<String>,
     #[serde(default)]
     sub_auto: Option<bool>,
+    #[serde(default)]
+    compress_enabled: Option<bool>,
+    #[serde(default)]
+    compress_preset: Option<String>,
+    #[serde(default)]
+    compress_target_mb: Option<f64>,
     #[serde(default = "default_bridge_source")]
     source: String,
 }
@@ -206,6 +215,12 @@ struct EnqueueReq {
     sub_mode: Option<String>,
     #[serde(default)]
     sub_auto: Option<bool>,
+    #[serde(default)]
+    compress_enabled: Option<bool>,
+    #[serde(default)]
+    compress_preset: Option<String>,
+    #[serde(default)]
+    compress_target_mb: Option<f64>,
     #[serde(default)]
     source: Option<String>,
 }
@@ -1290,7 +1305,487 @@ fn trim_audio_file(
     }
 }
 
+fn normalize_compress_preset(raw: Option<&str>) -> String {
+    match raw.unwrap_or("crf28").trim() {
+        "crf23" => "crf23".to_string(),
+        "crf28" => "crf28".to_string(),
+        "crf32" => "crf32".to_string(),
+        "target_mb" => "target_mb".to_string(),
+        _ => "crf28".to_string(),
+    }
+}
+
+fn normalize_compress_mb(raw: Option<f64>) -> u32 {
+    match raw {
+        Some(v) if v.is_finite() => v.round().clamp(2.0, 10240.0) as u32,
+        _ => 50,
+    }
+}
+
+fn is_video_file_ext(path: &Path) -> bool {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+    {
+        Some(ext) => matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "mov" | "m4v" | "avi"),
+        None => false,
+    }
+}
+
+fn probe_duration_secs(ffprobe_path: &Path, input_path: &Path) -> Option<f64> {
+    if !ffprobe_path.exists() || !input_path.exists() {
+        return None;
+    }
+    let out = silent_cmd(ffprobe_path)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(input_path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let secs: f64 = s.trim().parse().ok()?;
+    if secs.is_finite() && secs > 0.1 {
+        Some(secs)
+    } else {
+        None
+    }
+}
+
+fn probe_has_audio_stream(ffprobe_path: &Path, input_path: &Path) -> bool {
+    if !ffprobe_path.exists() || !input_path.exists() {
+        return false;
+    }
+    silent_cmd(ffprobe_path)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(input_path)
+        .output()
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn extract_video_path_from_msg(msg: &str) -> Option<PathBuf> {
+    let bytes = msg.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+        {
+            let tail = &msg[i..];
+            let end_cut = tail.find('|').unwrap_or(tail.len());
+            let mut cand = tail[..end_cut]
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+            if !cand.is_empty() {
+                let p = PathBuf::from(&cand);
+                if p.is_file() && is_video_file_ext(&p) {
+                    return Some(p);
+                }
+            }
+            while let Some(ch) = cand.chars().last() {
+                if ch == '.'
+                    || ch == ')'
+                    || ch == ']'
+                    || ch == ','
+                    || ch == ';'
+                    || ch.is_whitespace()
+                {
+                    cand.pop();
+                    let p = PathBuf::from(&cand);
+                    if p.is_file() && is_video_file_ext(&p) {
+                        return Some(p);
+                    }
+                } else {
+                    break;
+                }
+            }
+            let lower = tail[..end_cut].to_ascii_lowercase();
+            for ext in [".mp4", ".mkv", ".webm", ".mov", ".m4v"] {
+                if let Some(pos) = lower.rfind(ext) {
+                    let sub = &tail[..pos + ext.len()];
+                    let p = PathBuf::from(sub.trim());
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_newest_video_since(dir: &Path, since: std::time::SystemTime) -> Option<PathBuf> {
+    let cutoff = since
+        .checked_sub(std::time::Duration::from_secs(3))
+        .unwrap_or(since);
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() || !is_video_file_ext(&p) {
+            continue;
+        }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name.contains("_bdv_tmp") || name.contains("_cmp_tmp") || name.contains("_orig_bak") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(mtime) = meta.modified() {
+                if mtime >= cutoff {
+                    match &best {
+                        Some((best_t, _)) if mtime <= *best_t => {}
+                        _ => best = Some((mtime, p)),
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn compress_video_after_download(
+    app: &AppHandle,
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
+    input_path: &Path,
+    preset: &str,
+    target_mb: u32,
+) -> Result<(PathBuf, String), String> {
+    let tool_dir = find_tool_dir().ok_or_else(|| "ffmpeg/ffprobe bulunamadı.".to_string())?;
+    let ffmpeg_path = tool_dir.join("ffmpeg.exe");
+    let ffprobe_path = tool_dir.join("ffprobe.exe");
+    if !ffmpeg_path.exists() {
+        return Err("ffmpeg.exe bulunamadı.".to_string());
+    }
+
+    let orig_bytes = fs::metadata(input_path)
+        .map_err(|e| format!("Dosya bilgisi okunamadı: {}", e))?
+        .len();
+    if orig_bytes == 0 {
+        return Err("İndirilen video dosyası boş.".to_string());
+    }
+
+    let preset_norm = normalize_compress_preset(Some(preset));
+    let mb_norm = target_mb.clamp(2, 10240);
+    let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = input_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Sipsak".to_string());
+    let final_out = parent.join(format!("{}.mp4", stem));
+    let ts = now_secs();
+    let tmp_out = parent.join(format!("{}_cmp_tmp_{}.mp4", stem, ts));
+    let bak = parent.join(format!("{}_cmp_bak_{}", stem, ts));
+    let has_audio = probe_has_audio_stream(&ffprobe_path, input_path);
+    let orig_mb = (orig_bytes as f64) / (1024.0 * 1024.0);
+
+    if preset_norm == "target_mb" {
+        let target_bytes = (mb_norm as u64).saturating_mul(1024 * 1024);
+        if orig_bytes <= target_bytes {
+            return Ok((
+                input_path.to_path_buf(),
+                format!("Sıkıştırma gerekmedi ({:.1} MB ≤ {} MB)", orig_mb, mb_norm),
+            ));
+        }
+        let dur = probe_duration_secs(&ffprobe_path, input_path)
+            .ok_or_else(|| "Video süresi okunamadı (ffprobe).".to_string())?;
+        let total_kbps = ((mb_norm as f64) * 8192.0 * 0.94) / dur;
+        let audio_kbps: u32 = if !has_audio {
+            0
+        } else if total_kbps >= 900.0 {
+            128
+        } else if total_kbps >= 350.0 {
+            96
+        } else {
+            64
+        };
+        let video_kbps = (total_kbps - audio_kbps as f64).floor().max(80.0) as u32;
+        let maxrate_kbps = ((video_kbps as f64) * 1.25).round() as u32;
+        let bufsize_kbps = video_kbps.saturating_mul(2);
+        let pass_prefix = std::env::temp_dir().join(format!("sipsak_pass_{}_{}", job_id, ts));
+        let pass_log_str = pass_prefix.to_string_lossy().to_string();
+        let cleanup_pass = || {
+            let _ = fs::remove_file(format!("{}-0.log", pass_log_str));
+            let _ = fs::remove_file(format!("{}-0.log.mbtree", pass_log_str));
+        };
+
+        update_job_progress(
+            app,
+            bridge,
+            queue,
+            job_id,
+            &format!("Video sıkıştırılıyor ({} MB • 1/2)...", mb_norm),
+            98.0,
+            "-",
+            "-",
+            true,
+        );
+        let mut p1 = silent_cmd(&ffmpeg_path);
+        p1.arg("-y").arg("-i").arg(input_path).args([
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-b:v",
+            &format!("{}k", video_kbps),
+            "-maxrate",
+            &format!("{}k", maxrate_kbps),
+            "-bufsize",
+            &format!("{}k", bufsize_kbps),
+            "-pix_fmt",
+            "yuv420p",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-pass",
+            "1",
+            "-passlogfile",
+            &pass_log_str,
+            "-an",
+            "-f",
+            "null",
+            "NUL",
+        ]);
+        let (ok1, err1) = match run_ffmpeg_cancellable(p1, queue, job_id) {
+            Ok(r) => r,
+            Err(e) => {
+                cleanup_pass();
+                return Err(e);
+            }
+        };
+        if !ok1 {
+            cleanup_pass();
+            return Err(format!("1. geçiş hatası: {}", tail_utf8(&err1, 240)));
+        }
+
+        update_job_progress(
+            app,
+            bridge,
+            queue,
+            job_id,
+            &format!("Video sıkıştırılıyor ({} MB • 2/2)...", mb_norm),
+            99.0,
+            "-",
+            "-",
+            true,
+        );
+        let mut p2 = silent_cmd(&ffmpeg_path);
+        p2.arg("-y").arg("-i").arg(input_path).args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-b:v",
+            &format!("{}k", video_kbps),
+            "-maxrate",
+            &format!("{}k", maxrate_kbps),
+            "-bufsize",
+            &format!("{}k", bufsize_kbps),
+            "-pix_fmt",
+            "yuv420p",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-pass",
+            "2",
+            "-passlogfile",
+            &pass_log_str,
+        ]);
+        if has_audio {
+            p2.args(["-c:a", "aac", "-b:a", &format!("{}k", audio_kbps)]);
+        }
+        p2.args(["-movflags", "+faststart"]).arg(&tmp_out);
+        let (ok2, err2) = match run_ffmpeg_cancellable(p2, queue, job_id) {
+            Ok(r) => r,
+            Err(e) => {
+                cleanup_pass();
+                let _ = fs::remove_file(&tmp_out);
+                return Err(e);
+            }
+        };
+        cleanup_pass();
+        if !ok2 || !tmp_out.exists() {
+            let _ = fs::remove_file(&tmp_out);
+            return Err(format!("2. geçiş hatası: {}", tail_utf8(&err2, 240)));
+        }
+    } else {
+        let crf = match preset_norm.as_str() {
+            "crf23" => "23",
+            "crf32" => "32",
+            _ => "28",
+        };
+        update_job_progress(
+            app,
+            bridge,
+            queue,
+            job_id,
+            &format!("Video sıkıştırılıyor (CRF {})...", crf),
+            98.0,
+            "-",
+            "-",
+            true,
+        );
+        let mut cmd = silent_cmd(&ffmpeg_path);
+        cmd.arg("-y").arg("-i").arg(input_path).args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            crf,
+            "-pix_fmt",
+            "yuv420p",
+            "-profile:v",
+            "high",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        ]);
+        if has_audio {
+            cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+        }
+        cmd.args(["-movflags", "+faststart"]).arg(&tmp_out);
+        let (ok, err_raw) = match run_ffmpeg_cancellable(cmd, queue, job_id) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_out);
+                return Err(e);
+            }
+        };
+        if !ok || !tmp_out.exists() {
+            let _ = fs::remove_file(&tmp_out);
+            return Err(format!("Sıkıştırma hatası: {}", tail_utf8(&err_raw, 240)));
+        }
+    }
+
+    let new_bytes = fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0);
+    if new_bytes == 0 {
+        let _ = fs::remove_file(&tmp_out);
+        return Err("Sıkıştırılmış dosya boş oluştu.".to_string());
+    }
+
+    let new_mb = (new_bytes as f64) / (1024.0 * 1024.0);
+    if new_bytes >= orig_bytes {
+        let _ = fs::remove_file(&tmp_out);
+        return Ok((
+            input_path.to_path_buf(),
+            format!("Orijinal daha küçük, korundu ({:.1} MB)", orig_mb),
+        ));
+    }
+
+    if final_out.exists() {
+        let _ = fs::remove_file(&bak);
+        let _ = fs::rename(&final_out, &bak);
+    }
+    match fs::rename(&tmp_out, &final_out) {
+        Ok(_) => {
+            if input_path != final_out.as_path() {
+                let _ = fs::remove_file(input_path);
+            }
+            let _ = fs::remove_file(&bak);
+            Ok((
+                final_out,
+                format!("Sıkıştırıldı ({:.1} MB → {:.1} MB)", orig_mb, new_mb),
+            ))
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_out);
+            if bak.exists() && !final_out.exists() {
+                let _ = fs::rename(&bak, &final_out);
+            }
+            Err(format!("Sıkıştırılan dosya kaydedilemedi: {}", e))
+        }
+    }
+}
+
 fn run_download_local(
+    app: &AppHandle,
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
+    opts: &DownloadOptions,
+) -> Result<String, String> {
+    let started_at = std::time::SystemTime::now();
+    let msg = run_download_local_inner(app, bridge, queue, job_id, opts)?;
+    if opts.compress_enabled && normalize_format(&opts.format) == "video" {
+        let target_path = extract_video_path_from_msg(&msg)
+            .or_else(|| find_newest_video_since(&downloads_dir(), started_at));
+        match target_path {
+            Some(path) => {
+                match compress_video_after_download(
+                    app,
+                    bridge,
+                    queue,
+                    job_id,
+                    &path,
+                    &opts.compress_preset,
+                    opts.compress_target_mb,
+                ) {
+                    Ok((_, note)) => {
+                        append_log("INFO", &format!("[{}] (#{}) {}", opts.source, job_id, note));
+                        return Ok(format!("{} | {}", msg, note));
+                    }
+                    Err(e) if e == "İptal edildi." => {
+                        return Err(e);
+                    }
+                    Err(e) => {
+                        append_log(
+                            "WARN",
+                            &format!(
+                                "[{}] (#{}) Sıkıştırma atlandı (orijinal korundu): {}",
+                                opts.source, job_id, e
+                            ),
+                        );
+                        return Ok(format!(
+                            "{} | Sıkıştırma atlandı (orijinal korundu): {}",
+                            msg, e
+                        ));
+                    }
+                }
+            }
+            None => {
+                append_log(
+                    "WARN",
+                    &format!(
+                        "[{}] (#{}) Sıkıştırma için video dosyası bulunamadı.",
+                        opts.source, job_id
+                    ),
+                );
+            }
+        }
+    }
+    Ok(msg)
+}
+
+fn run_download_local_inner(
     app: &AppHandle,
     bridge: &SharedBridgeStatus,
     queue: &SharedQueue,
@@ -2368,6 +2863,9 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus, queue: SharedQ
                         sub_lang: req.sub_lang.unwrap_or_default(),
                         sub_mode: req.sub_mode.unwrap_or_else(|| "none".to_string()),
                         sub_auto: req.sub_auto.unwrap_or(false),
+                        compress_enabled: req.compress_enabled.unwrap_or(false),
+                        compress_preset: normalize_compress_preset(req.compress_preset.as_deref()),
+                        compress_target_mb: normalize_compress_mb(req.compress_target_mb),
                         source: req.source,
                     };
 
@@ -2641,6 +3139,9 @@ fn enqueue_download(
         sub_lang: req.sub_lang.unwrap_or_default(),
         sub_mode: req.sub_mode.unwrap_or_else(|| "none".to_string()),
         sub_auto: req.sub_auto.unwrap_or(false),
+        compress_enabled: req.compress_enabled.unwrap_or(false),
+        compress_preset: normalize_compress_preset(req.compress_preset.as_deref()),
+        compress_target_mb: normalize_compress_mb(req.compress_target_mb),
         source: req.source.unwrap_or_else(|| "uygulama".to_string()),
     };
     let (item, _) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, false)?;
@@ -3161,6 +3662,9 @@ async fn download_local(
         sub_lang: sub_lang.unwrap_or_default(),
         sub_mode: sub_mode.unwrap_or_else(|| "none".to_string()),
         sub_auto: sub_auto.unwrap_or(false),
+        compress_enabled: false,
+        compress_preset: "crf28".to_string(),
+        compress_target_mb: 50,
         source: "uygulama".to_string(),
     };
     let (_item, rx_opt) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, true)?;

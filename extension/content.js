@@ -480,6 +480,59 @@
     toastTimer = setTimeout(() => { el.style.display = "none"; }, ms);
   }
 
+  const CMP_OPTIONS = [
+    { value: "crf23", label: "Hafif (CRF 23)", badge: "CRF 23" },
+    { value: "crf28", label: "Orta (CRF 28)", badge: "CRF 28" },
+    { value: "crf32", label: "Güçlü (CRF 32)", badge: "CRF 32" },
+    { value: "target_mb", label: "Hedef boyut (MB)", badge: "MB" },
+  ];
+
+  let cmpCfg = {};
+  try {
+    chrome.storage.local.get(["bdv_cmp_cfg"], (r) => {
+      if (r && r.bdv_cmp_cfg && typeof r.bdv_cmp_cfg === "object") {
+        cmpCfg = r.bdv_cmp_cfg;
+      }
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.bdv_cmp_cfg) {
+        const nv = changes.bdv_cmp_cfg.newValue;
+        cmpCfg = (nv && typeof nv === "object") ? nv : {};
+      }
+    });
+  } catch {}
+
+  function getPresetCmp(presetId) {
+    const raw = (cmpCfg && typeof cmpCfg === "object") ? cmpCfg[presetId] : null;
+    const enabled = Boolean(raw && raw.enabled);
+    const allowed = new Set(["crf23", "crf28", "crf32", "target_mb"]);
+    const preset = (raw && allowed.has(raw.preset)) ? raw.preset : "crf28";
+    const mbNum = Math.round(Number(raw && raw.target_mb));
+    const target_mb = (Number.isFinite(mbNum) && mbNum >= 2) ? Math.min(10240, mbNum) : 50;
+    return { enabled, preset, target_mb };
+  }
+
+  function setPresetCmp(presetId, nextState) {
+    const prev = getPresetCmp(presetId);
+    const merged = {
+      enabled: nextState.enabled !== undefined ? Boolean(nextState.enabled) : prev.enabled,
+      preset: nextState.preset !== undefined ? nextState.preset : prev.preset,
+      target_mb: nextState.target_mb !== undefined ? nextState.target_mb : prev.target_mb,
+    };
+    const mbNum = Math.round(Number(merged.target_mb));
+    merged.target_mb = (Number.isFinite(mbNum) && mbNum >= 2) ? Math.min(10240, mbNum) : 50;
+    cmpCfg = { ...cmpCfg, [presetId]: merged };
+    try { chrome.storage.local.set({ bdv_cmp_cfg: cmpCfg }); } catch {}
+    return merged;
+  }
+
+  function formatCmpBadge(cmp) {
+    if (!cmp || !cmp.enabled) return "";
+    if (cmp.preset === "target_mb") return `${cmp.target_mb} MB`;
+    const found = CMP_OPTIONS.find((o) => o.value === cmp.preset);
+    return found ? found.badge : "CRF 28";
+  }
+
   function closeMenu() {
     if (sharedMenu) sharedMenu.classList.remove("open");
     if (menuAnchorWrap) { menuAnchorWrap.classList.remove("bdv-active"); menuAnchorWrap = null; }
@@ -505,6 +558,43 @@
     head.innerHTML = isGif ? "<span>Şipşak</span><span>GIF Seç</span>" : "<span>Şipşak</span><span>Format Seç</span>";
     sharedMenu.appendChild(head);
 
+    const positionMenu = () => {
+      const r = btn.getBoundingClientRect();
+      const mw = Math.max(262, sharedMenu.offsetWidth || 262);
+      const mh = sharedMenu.offsetHeight || 320;
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 720;
+      let left = r.right - mw;
+      if (left < 10) left = Math.max(10, r.left);
+      if (left + mw > vw - 10) left = vw - mw - 10;
+      let top = r.bottom + 8;
+      if (top + mh > vh - 10) top = Math.max(10, r.top - mh - 8);
+      sharedMenu.style.left = `${Math.round(left)}px`;
+      sharedMenu.style.top = `${Math.round(top)}px`;
+    };
+
+    const triggerDownload = (p) => {
+      activePresetId = p.id;
+      try { chrome.storage.local.set({ bdv_preset: p.id }); } catch {}
+      closeMenu();
+      const targetUrl = getUrl();
+      if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+        showToast("Medya linki bulunamadı.", "err");
+        console.warn("[BDV] Geçersiz medya URL:", targetUrl);
+        return;
+      }
+      startDownloadFn(targetUrl, p);
+    };
+
+    const closeOtherPanels = (keepPanel) => {
+      sharedMenu.querySelectorAll(".bdv-cmp-panel").forEach((el) => {
+        if (el !== keepPanel) el.style.display = "none";
+      });
+      sharedMenu.querySelectorAll(".bdv-menu-row.cmp-open").forEach((el) => {
+        el.classList.remove("cmp-open");
+      });
+    };
+
     const list = isGif ? GIF_PRESETS : PRESETS;
     let lastGroup = "";
     list.forEach((p) => {
@@ -520,26 +610,185 @@
         sharedMenu.appendChild(gLabel);
         lastGroup = p.group;
       }
-      const item = document.createElement("button");
-      item.type = "button";
-      item.textContent = p.label;
-      if (p.id === activePresetId) item.classList.add("selected");
-      ["pointerdown", "mousedown"].forEach((ev) => item.addEventListener(ev, stopBubble));
-      item.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        activePresetId = p.id;
-        try { chrome.storage.local.set({ bdv_preset: p.id }); } catch {}
-        closeMenu();
-        const targetUrl = getUrl();
-        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-          showToast("Medya linki bulunamadı.", "err");
-          console.warn("[BDV] Geçersiz medya URL:", targetUrl);
-          return;
-        }
-        startDownloadFn(targetUrl, p);
-      });
-      sharedMenu.appendChild(item);
+
+      if (p.format === "video") {
+        const row = document.createElement("div");
+        row.className = "bdv-menu-row";
+        if (p.id === activePresetId) row.classList.add("selected");
+
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "bdv-menu-item";
+        if (p.id === activePresetId) item.classList.add("selected");
+
+        const lbl = document.createElement("span");
+        lbl.className = "bdv-menu-lbl";
+        lbl.textContent = p.label;
+
+        const badge = document.createElement("span");
+        badge.className = "bdv-cmp-badge";
+
+        item.appendChild(lbl);
+        item.appendChild(badge);
+
+        const cmpBtn = document.createElement("button");
+        cmpBtn.type = "button";
+        cmpBtn.className = "bdv-cmp-trigger";
+        cmpBtn.setAttribute("aria-label", "Sıkıştırma ayarları");
+        cmpBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="10" y2="7"></line><line x1="14" y1="7" x2="20" y2="7"></line><circle cx="12" cy="7" r="2"></circle><line x1="4" y1="17" x2="7" y2="17"></line><line x1="11" y1="17" x2="20" y2="17"></line><circle cx="9" cy="17" r="2"></circle></svg>`;
+
+        const panel = document.createElement("div");
+        panel.className = "bdv-cmp-panel";
+        panel.style.display = "none";
+        ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "keydown", "keyup", "keypress", "input", "change"].forEach((ev) => {
+          panel.addEventListener(ev, stopBubble);
+        });
+
+        const tgRow = document.createElement("label");
+        tgRow.className = "bdv-cmp-toggle-row";
+        const tgTxt = document.createElement("span");
+        tgTxt.textContent = "Sıkıştır (H.264)";
+        const sw = document.createElement("span");
+        sw.className = "bdv-cmp-sw";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        const swTrack = document.createElement("span");
+        swTrack.className = "bdv-cmp-track";
+        sw.appendChild(cb);
+        sw.appendChild(swTrack);
+        tgRow.appendChild(tgTxt);
+        tgRow.appendChild(sw);
+
+        const opts = document.createElement("div");
+        opts.className = "bdv-cmp-opts";
+
+        const sel = document.createElement("select");
+        sel.className = "bdv-cmp-select";
+        CMP_OPTIONS.forEach((o) => {
+          const opt = document.createElement("option");
+          opt.value = o.value;
+          opt.textContent = o.label;
+          sel.appendChild(opt);
+        });
+
+        const mbWrap = document.createElement("div");
+        mbWrap.className = "bdv-cmp-mb";
+        const mbLbl = document.createElement("span");
+        mbLbl.textContent = "Hedef:";
+        const mbInput = document.createElement("input");
+        mbInput.type = "number";
+        mbInput.min = "2";
+        mbInput.max = "10240";
+        mbInput.step = "1";
+        const mbUnit = document.createElement("span");
+        mbUnit.textContent = "MB";
+        mbWrap.appendChild(mbLbl);
+        mbWrap.appendChild(mbInput);
+        mbWrap.appendChild(mbUnit);
+
+        opts.appendChild(sel);
+        opts.appendChild(mbWrap);
+
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "bdv-cmp-dl";
+
+        panel.appendChild(tgRow);
+        panel.appendChild(opts);
+        panel.appendChild(dlBtn);
+
+        const syncUi = () => {
+          const st = getPresetCmp(p.id);
+          row.classList.toggle("has-cmp", st.enabled);
+          badge.textContent = formatCmpBadge(st);
+          badge.style.display = st.enabled ? "inline-flex" : "none";
+          cmpBtn.title = st.enabled ? "Sıkıştırma açık — düzenlemek için tıkla" : "Sıkıştırma aç / kapat";
+          cb.checked = st.enabled;
+          sel.value = st.preset;
+          if (document.activeElement !== mbInput) {
+            mbInput.value = String(st.target_mb);
+          }
+          opts.style.display = st.enabled ? "flex" : "none";
+          mbWrap.style.display = (st.enabled && st.preset === "target_mb") ? "flex" : "none";
+          dlBtn.textContent = st.enabled ? "Sıkıştırarak İndir" : "Orijinal İndir";
+        };
+        syncUi();
+
+        ["pointerdown", "mousedown"].forEach((ev) => {
+          item.addEventListener(ev, stopBubble);
+          cmpBtn.addEventListener(ev, stopBubble);
+        });
+
+        item.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerDownload(p);
+        });
+
+        cmpBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const willOpen = panel.style.display === "none";
+          closeOtherPanels(willOpen ? panel : null);
+          panel.style.display = willOpen ? "flex" : "none";
+          row.classList.toggle("cmp-open", willOpen);
+          syncUi();
+          positionMenu();
+        });
+
+        cb.addEventListener("change", () => {
+          setPresetCmp(p.id, { enabled: cb.checked });
+          syncUi();
+          positionMenu();
+        });
+
+        sel.addEventListener("change", () => {
+          setPresetCmp(p.id, { preset: sel.value });
+          syncUi();
+          positionMenu();
+        });
+
+        mbInput.addEventListener("input", () => {
+          const v = Math.round(Number(mbInput.value));
+          if (Number.isFinite(v) && v >= 2) {
+            setPresetCmp(p.id, { target_mb: Math.min(10240, v) });
+            const st = getPresetCmp(p.id);
+            badge.textContent = formatCmpBadge(st);
+          }
+        });
+
+        const normalizeMbInput = () => {
+          const v = Math.round(Number(mbInput.value));
+          const st = setPresetCmp(p.id, { target_mb: (Number.isFinite(v) && v >= 2) ? Math.min(10240, v) : getPresetCmp(p.id).target_mb });
+          mbInput.value = String(st.target_mb);
+          syncUi();
+        };
+        mbInput.addEventListener("change", normalizeMbInput);
+        mbInput.addEventListener("blur", normalizeMbInput);
+
+        dlBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerDownload(p);
+        });
+
+        row.appendChild(item);
+        row.appendChild(cmpBtn);
+        sharedMenu.appendChild(row);
+        sharedMenu.appendChild(panel);
+      } else {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.textContent = p.label;
+        if (p.id === activePresetId) item.classList.add("selected");
+        ["pointerdown", "mousedown"].forEach((ev) => item.addEventListener(ev, stopBubble));
+        item.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerDownload(p);
+        });
+        sharedMenu.appendChild(item);
+      }
     });
 
     menuAnchorWrap = wrap;
@@ -547,17 +796,7 @@
     menuOpenedScrollY = window.scrollY;
     wrap.classList.add("bdv-active");
     sharedMenu.classList.add("open");
-
-    const r = btn.getBoundingClientRect();
-    const mw = 225, mh = sharedMenu.offsetHeight || 320;
-    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
-    let left = r.right - mw;
-    if (left < 10) left = Math.max(10, r.left);
-    if (left + mw > vw - 10) left = vw - mw - 10;
-    let top = r.bottom + 8;
-    if (top + mh > vh - 10) top = Math.max(10, r.top - mh - 8);
-    sharedMenu.style.left = `${Math.round(left)}px`;
-    sharedMenu.style.top = `${Math.round(top)}px`;
+    positionMenu();
   }
 
   document.addEventListener("click", (e) => {
@@ -706,7 +945,7 @@
           const s = res.data;
           if (s.active) {
             const pct = Number(s.percent || 0);
-            const stage = s.stage?.includes("birleştir") ? "Birleştiriliyor" : s.stage?.includes("GIF") ? "GIF yapılıyor" : s.stage?.includes("dönüştür") ? "MP3 yapılıyor" : "İndiriliyor";
+            const stage = s.stage?.toLowerCase().includes("sıkıştır") ? "Sıkıştırılıyor" : s.stage?.includes("birleştir") ? "Birleştiriliyor" : s.stage?.includes("GIF") ? "GIF yapılıyor" : s.stage?.includes("dönüştür") ? "MP3 yapılıyor" : "İndiriliyor";
             setWorking(stage, pct);
           } else if (s.last_ok) {
             const doneText = activeFormat === "audio" ? "✓ Ses İndi" : activeFormat === "gif" ? "✓ GIF İndi" : "✓ Video İndi";
@@ -723,13 +962,17 @@
     function startDownload(targetUrl, preset) {
       clearTimeout(resetTimer); busy = true;
       activeFormat = preset.format === "audio" ? "audio" : preset.format === "gif" ? "gif" : "video";
-      setWorking("Başlatılıyor", 2);
+      const cmp = activeFormat === "video" ? getPresetCmp(preset.id) : { enabled: false, preset: "crf28", target_mb: 50 };
+      setWorking(cmp.enabled ? "Sıkıştırılıyor" : "Başlatılıyor", 2);
       const payload = {
         url: targetUrl,
         format: activeFormat,
         quality: preset.quality,
         fps: preset.fps,
         bitrate: preset.bitrate,
+        compress_enabled: cmp.enabled,
+        compress_preset: cmp.preset,
+        compress_target_mb: cmp.target_mb,
         source: "video_button",
       };
       console.info("[BDV] İndirme isteği:", payload);
