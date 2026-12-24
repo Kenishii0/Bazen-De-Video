@@ -1455,50 +1455,76 @@
     return injectedAny;
   }
 
+  function findXTweetContainerAndGroup(videoEl) {
+    let cur = videoEl;
+    for (let depth = 0; depth < 18 && cur && cur !== document.body; depth++) {
+      cur = cur.parentElement;
+      if (!cur) break;
+      const group = cur.querySelector('[role="group"]');
+      if (
+        group &&
+        group.querySelector(
+          '[data-testid="reply"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"]'
+        )
+      ) {
+        return { container: cur, group };
+      }
+    }
+    return null;
+  }
+
   function injectXBar() {
     let injectedAny = false;
-    document.querySelectorAll('article[data-testid="tweet"]').forEach((article) => {
-      if (article.querySelector("[data-bdv-injected]")) { injectedAny = true; return; }
-      const media = article.querySelector("video, [data-testid='videoPlayer']");
-      if (!media) return;
-      const group = article.querySelector('[role="group"]');
-      if (!group) return;
+    const seenGroups = new Set();
+    const candidates = document.querySelectorAll('video, [data-testid="videoPlayer"]');
+
+    candidates.forEach((media) => {
+      const found = findXTweetContainerAndGroup(media);
+      if (!found) return;
+      const { container, group } = found;
+      if (seenGroups.has(group)) return;
+      seenGroups.add(group);
+      if (group.querySelector("[data-bdv-injected], .bdv-x-icon")) {
+        injectedAny = true;
+        return;
+      }
+
       const getTweetUrl = () => {
-        const timeLinks = Array.from(article.querySelectorAll("a time"))
+        const timeLinks = Array.from(container.querySelectorAll("a time"))
           .map((t) => t.closest("a"))
           .filter((a) => a && a.href && !a.closest('[data-testid="quoteTweet"]'));
         if (timeLinks[0]?.href) return cleanXStatusUrl(timeLinks[0].href);
-        const anyStatus = Array.from(article.querySelectorAll('a[href*="/status/"]')).find(
+        const anyStatus = Array.from(container.querySelectorAll('a[href*="/status/"]')).find(
           (a) => !a.closest('[data-testid="quoteTweet"]')
         );
         return cleanXStatusUrl(anyStatus?.href || (location.pathname.includes("/status/") ? location.href : ""));
       };
+
+      const videoNode = media.tagName === "VIDEO" ? media : media.querySelector("video");
       const wrap = createButton(getTweetUrl, {
         compact: true,
         iconOnly: true,
-        isGif: isGifMedia(article.querySelector("video")),
+        isGif: isGifMedia(videoNode),
         extraClass: "bdv-x-icon",
       });
 
-      const bookmarkBtn = group.querySelector('[data-testid="bookmark"], [data-testid="removeBookmark"]');
-      const shareBtn = group.querySelector('button[aria-label*="Share" i], button[aria-label*="Paylaş" i], [data-testid="share"]');
-      const rightAnchor = bookmarkBtn || shareBtn;
-
-      if (rightAnchor) {
-        let cell = rightAnchor;
-        while (cell.parentElement && cell.parentElement !== group) {
-          cell = cell.parentElement;
-        }
-        const prev = cell.previousElementSibling;
-        const isThirdIcon = prev && !prev.querySelector('[data-testid="like"], [data-testid="unlike"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="reply"]');
-        const insertBeforeNode = isThirdIcon ? prev : cell;
-        if (insertBeforeNode.parentElement === group) {
-          group.insertBefore(wrap, insertBeforeNode);
-          injectedAny = true;
-          return;
+      const rightGroupBtn = group.querySelector(
+        '[data-testid="bookmark"], [data-testid="removeBookmark"], button[aria-label*="Share" i], button[aria-label*="Paylaş" i], [data-testid="share"]'
+      );
+      let placed = false;
+      if (rightGroupBtn) {
+        const directParent = rightGroupBtn.parentElement;
+        if (directParent && directParent !== group && directParent.parentElement === group) {
+          group.insertBefore(wrap, directParent);
+          placed = true;
+        } else if (directParent) {
+          directParent.insertBefore(wrap, rightGroupBtn);
+          placed = true;
         }
       }
-      group.appendChild(wrap);
+      if (!placed) {
+        group.appendChild(wrap);
+      }
       injectedAny = true;
     });
     return injectedAny;
