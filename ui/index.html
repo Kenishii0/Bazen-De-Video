@@ -762,6 +762,29 @@
       </div>
 
       <div class="panel">
+        <h3>Pencere, Başlangıç ve Sistem Tepsisi</h3>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;font-size:13.5px;">
+            <input type="checkbox" id="opt-close-to-tray" checked onchange="saveCloseToTray()" style="width:16px;height:16px;cursor:pointer;accent-color:var(--accent, #7aa7ff);" />
+            <span>Kapatınca (X) sistem tepsisine küçült</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;font-size:13.5px;">
+            <input type="checkbox" id="opt-autostart" onchange="saveAutostart()" style="width:16px;height:16px;cursor:pointer;accent-color:var(--accent, #7aa7ff);" />
+            <span>Windows açıldığında otomatik başlat</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;padding-left:26px;opacity:0.9;">
+            <input type="checkbox" id="opt-autostart-min" checked onchange="saveAutostart()" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent, #7aa7ff);" />
+            <span>Otomatik başlangıçta sistem tepsisinde gizli aç</span>
+          </label>
+        </div>
+        <div id="tray-status" class="status" style="margin-top:4px;">Açıkken X'e bastığında uygulama kapanmaz, arka planda tarayıcı eklentisi için çalışmaya devam eder.</div>
+        <div class="row">
+          <button class="btn" type="button" onclick="hideToTray()">Tepsiye Gizle</button>
+          <button class="btn" type="button" onclick="quitApp()">Uygulamadan Çık</button>
+        </div>
+      </div>
+
+      <div class="panel">
         <div class="row" style="justify-content:space-between;">
           <h3>Görünüm</h3>
           <button class="btn" onclick="resetThemeCfg()">Varsayılana dön</button>
@@ -1017,10 +1040,122 @@ if (window.__TAURI__?.event?.listen) {
   checkUpdate(false);
 })();
 
+let lastAutostart = false;
+let lastAutostartMin = true;
+
+function bdvInvoke(cmd, args) {
+  if (typeof callTauri === 'function') return callTauri(cmd, args);
+  if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke(cmd, args);
+  return Promise.reject(new Error('Tauri API bulunamadı.'));
+}
+
+function syncAutostartSubUI() {
+  const elAuto = document.getElementById('opt-autostart');
+  const elMin = document.getElementById('opt-autostart-min');
+  if (!elAuto || !elMin) return;
+  elMin.disabled = !elAuto.checked;
+  if (elMin.parentElement) elMin.parentElement.style.opacity = elAuto.checked ? '0.95' : '0.45';
+}
+
+async function loadAppSettings() {
+  const elTray = document.getElementById('opt-close-to-tray');
+  const elAuto = document.getElementById('opt-autostart');
+  const elMin = document.getElementById('opt-autostart-min');
+  const st = document.getElementById('tray-status');
+  if (!elTray) return;
+  try {
+    const cfg = await bdvInvoke('get_app_settings');
+    elTray.checked = cfg?.close_to_tray !== false;
+    lastAutostart = Boolean(cfg?.autostart);
+    lastAutostartMin = cfg?.autostart_minimized !== false;
+    if (elAuto) elAuto.checked = lastAutostart;
+    if (elMin) elMin.checked = lastAutostartMin;
+    syncAutostartSubUI();
+    if (st) {
+      st.className = 'status';
+      const trayTxt = elTray.checked ? "X'e basınca sistem tepsisine gizlenir" : "X'e basınca tamamen kapanır";
+      const autoTxt = lastAutostart
+        ? (lastAutostartMin ? "başlangıçta tepside gizli açılır." : "başlangıçta pencereyle açılır.")
+        : "başlangıçta otomatik açılmaz.";
+      st.textContent = `${trayTxt}; ${autoTxt}`;
+    }
+  } catch (e) {
+    if (st) { st.className = 'status err'; st.textContent = 'Ayar okunamadı: ' + e; }
+  }
+}
+
+async function saveCloseToTray() {
+  const el = document.getElementById('opt-close-to-tray');
+  const st = document.getElementById('tray-status');
+  if (!el) return;
+  const enabled = Boolean(el.checked);
+  el.disabled = true;
+  try {
+    const updated = await bdvInvoke('set_close_to_tray', { enabled });
+    el.checked = updated?.close_to_tray !== false;
+    if (st) {
+      st.className = 'status ok';
+      st.textContent = el.checked
+        ? "Kaydedildi: X'e basınca sistem tepsisine küçültülecek."
+        : "Kaydedildi: X'e basınca uygulama tamamen kapanacak.";
+    }
+  } catch (e) {
+    el.checked = !enabled;
+    if (st) { st.className = 'status err'; st.textContent = 'Kaydedilemedi: ' + e; }
+  }
+  el.disabled = false;
+}
+
+async function saveAutostart() {
+  const elAuto = document.getElementById('opt-autostart');
+  const elMin = document.getElementById('opt-autostart-min');
+  const st = document.getElementById('tray-status');
+  if (!elAuto || !elMin) return;
+  const enabled = Boolean(elAuto.checked);
+  const minimized = Boolean(elMin.checked);
+  elAuto.disabled = true;
+  elMin.disabled = true;
+  try {
+    const updated = await bdvInvoke('set_autostart', { enabled, minimized });
+    lastAutostart = Boolean(updated?.autostart);
+    lastAutostartMin = updated?.autostart_minimized !== false;
+    elAuto.checked = lastAutostart;
+    elMin.checked = lastAutostartMin;
+    if (st) {
+      st.className = 'status ok';
+      st.textContent = lastAutostart
+        ? (lastAutostartMin
+            ? "Kaydedildi: Windows açıldığında sistem tepsisinde gizli başlayacak."
+            : "Kaydedildi: Windows açıldığında pencere açık başlayacak.")
+        : "Kaydedildi: Windows başlangıçta otomatik açma kapatıldı.";
+    }
+  } catch (e) {
+    elAuto.checked = lastAutostart;
+    elMin.checked = lastAutostartMin;
+    if (st) { st.className = 'status err'; st.textContent = 'Başlangıç ayarı kaydedilemedi: ' + e; }
+  }
+  elAuto.disabled = false;
+  syncAutostartSubUI();
+}
+
+async function hideToTray() {
+  try { await bdvInvoke('hide_to_tray'); } catch (e) { alert(String(e)); }
+}
+
+async function quitApp() {
+  try { await bdvInvoke('quit_app'); } catch (e) { alert(String(e)); }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', loadAppSettings);
+} else {
+  setTimeout(loadAppSettings, 0);
+}
+
 function openTab(id) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'tab-' + id));
-  if (id === 'settings') { refreshTools(); refreshLogs(); }
+  if (id === 'settings') { loadAppSettings(); refreshTools(); refreshLogs(); }
 }
 
 function setMode(m) {

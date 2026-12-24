@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.20";
+const CURRENT_VERSION: &str = "1.12.21";
 const GITHUB_REPO: &str = "Kenishii0/Bazen-De-Video";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -272,6 +272,194 @@ fn app_data_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(r"C:\"))
         .join("VideoIndirici")
+}
+
+const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_REG_NAME: &str = "BazenDeVideo";
+
+#[derive(Serialize, Deserialize, Clone)]
+struct AppSettings {
+    #[serde(default = "default_true")]
+    close_to_tray: bool,
+    #[serde(default)]
+    autostart: bool,
+    #[serde(default = "default_true")]
+    autostart_minimized: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+            autostart: false,
+            autostart_minimized: true,
+        }
+    }
+}
+
+type SharedAppSettings = Arc<Mutex<AppSettings>>;
+type SharedExitFlag = Arc<AtomicBool>;
+
+fn settings_file_path() -> PathBuf {
+    app_data_dir().join("settings.json")
+}
+
+fn load_app_settings() -> AppSettings {
+    let path = settings_file_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+            return parsed;
+        }
+    }
+    AppSettings::default()
+}
+
+fn save_app_settings(cfg: &AppSettings) -> Result<(), String> {
+    let dir = app_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Ayar klasörü oluşturulamadı: {}", e))?;
+    let raw = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Ayarlar serileştirilemedi: {}", e))?;
+    fs::write(settings_file_path(), raw)
+        .map_err(|e| format!("Ayar dosyası yazılamadı: {}", e))?;
+    Ok(())
+}
+
+fn apply_autostart_registry(enabled: bool, minimized: bool) -> Result<(), String> {
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Uygulama yolu alınamadı: {}", e))?;
+        let cmd_val = if minimized {
+            format!("\"{}\" --autostart", exe.to_string_lossy())
+        } else {
+            format!("\"{}\"", exe.to_string_lossy())
+        };
+        let out = Command::new("reg")
+            .args([
+                "add",
+                AUTOSTART_REG_KEY,
+                "/v",
+                AUTOSTART_REG_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &cmd_val,
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("reg.exe çalıştırılamadı: {}", e))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "Windows başlangıç kaydı oluşturulamadı.".to_string()
+            } else {
+                format!("Windows başlangıç kaydı oluşturulamadı: {}", err)
+            });
+        }
+    } else {
+        let exists = Command::new("reg")
+            .args(["query", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if exists {
+            let out = Command::new("reg")
+                .args(["delete", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("reg.exe çalıştırılamadı: {}", e))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    "Windows başlangıç kaydı silinemedi.".to_string()
+                } else {
+                    format!("Windows başlangıç kaydı silinemedi: {}", err)
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn get_app_settings(settings: State<'_, SharedAppSettings>) -> AppSettings {
+    settings.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_close_to_tray(
+    settings: State<'_, SharedAppSettings>,
+    enabled: bool,
+) -> Result<AppSettings, String> {
+    let updated = {
+        let mut g = settings
+            .lock()
+            .map_err(|_| "Ayar kilidi alınamadı.".to_string())?;
+        g.close_to_tray = enabled;
+        g.clone()
+    };
+    save_app_settings(&updated)?;
+    append_log(
+        "INFO",
+        &format!(
+            "Kapatınca sistem tepsisine küçültme: {}",
+            if enabled { "Açık" } else { "Kapalı" }
+        ),
+    );
+    Ok(updated)
+}
+
+#[tauri::command]
+fn set_autostart(
+    settings: State<'_, SharedAppSettings>,
+    enabled: bool,
+    minimized: bool,
+) -> Result<AppSettings, String> {
+    apply_autostart_registry(enabled, minimized)?;
+    let updated = {
+        let mut g = settings
+            .lock()
+            .map_err(|_| "Ayar kilidi alınamadı.".to_string())?;
+        g.autostart = enabled;
+        g.autostart_minimized = minimized;
+        g.clone()
+    };
+    save_app_settings(&updated)?;
+    append_log(
+        "INFO",
+        &format!(
+            "Windows başlangıçta açma: {} (gizli: {})",
+            if enabled { "Açık" } else { "Kapalı" },
+            if minimized { "Evet" } else { "Hayır" }
+        ),
+    );
+    Ok(updated)
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle, exit_flag: State<'_, SharedExitFlag>) {
+    exit_flag.store(true, Ordering::SeqCst);
+    app.exit(0);
 }
 
 fn app_bin_dir() -> PathBuf {
@@ -3067,6 +3255,15 @@ fn main() {
         inner: Mutex::new(QueueInner::new()),
         cvar: Condvar::new(),
     });
+    let initial_settings = load_app_settings();
+    let initial_autostart = initial_settings.autostart;
+    let initial_autostart_min = initial_settings.autostart_minimized;
+    let start_minimized = std::env::args().any(|a| {
+        let low = a.to_lowercase();
+        low == "--autostart" || low == "--minimized"
+    });
+    let app_settings: SharedAppSettings = Arc::new(Mutex::new(initial_settings));
+    let exit_flag: SharedExitFlag = Arc::new(AtomicBool::new(false));
 
     let b_worker = bridge_status.clone();
     let q_worker = queue_state.clone();
@@ -3076,14 +3273,101 @@ fn main() {
     tauri::Builder::default()
         .manage(bridge_status)
         .manage(queue_state)
+        .manage(app_settings)
+        .manage(exit_flag)
         .setup(move |app| {
             append_log("INFO", &format!("Bazen De Video v{} başlatıldı.", CURRENT_VERSION));
             start_queue_worker(app.handle().clone(), b_worker, q_worker);
             start_local_bridge(app.handle().clone(), b_bridge, q_bridge);
+
+            if initial_autostart {
+                if let Err(e) = apply_autostart_registry(true, initial_autostart_min) {
+                    append_log("WARN", &format!("Başlangıç kaydı yenilenemedi: {}", e));
+                }
+            }
+
+            let show_i = MenuItem::with_id(app, "show", "Göster", true, None::<&str>)?;
+            let hide_i = MenuItem::with_id(app, "hide", "Tepsiye Gizle", true, None::<&str>)?;
+            let dl_i = MenuItem::with_id(app, "downloads", "İndirilenler Klasörü", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &dl_i, &sep, &quit_i])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .menu(&menu)
+                .tooltip("Bazen De Video")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main_window(app),
+                    "hide" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.hide();
+                        }
+                    }
+                    "downloads" => {
+                        let _ = Command::new("explorer").arg(downloads_dir()).spawn();
+                    }
+                    "quit" => {
+                        if let Some(flag) = app.try_state::<SharedExitFlag>() {
+                            flag.store(true, Ordering::SeqCst);
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+
+            if start_minimized {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+                append_log("INFO", "Uygulama başlangıçta sistem tepsisinde gizli başlatıldı.");
+            }
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
+                let app = window.app_handle();
+                let exiting = app
+                    .try_state::<SharedExitFlag>()
+                    .map(|f| f.load(Ordering::SeqCst))
+                    .unwrap_or(false);
+                let close_to_tray = app
+                    .try_state::<SharedAppSettings>()
+                    .and_then(|s| s.lock().ok().map(|g| g.close_to_tray))
+                    .unwrap_or(true);
+                if !exiting && close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    append_log("INFO", "Pencere sistem tepsisine gizlendi.");
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_app_version,
+            get_app_settings,
+            set_close_to_tray,
+            set_autostart,
+            hide_to_tray,
+            quit_app,
             check_local_tools,
             check_for_update,
             install_update,
