@@ -135,6 +135,89 @@ dlBtn.addEventListener("click", () => {
 
 checkConn();
 
+const SITE_KEYS = ["instagram", "x", "reddit", "rule34", "pornhub", "youtube", "tiktok"];
+
+function normalizeBtnCfg(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const srcSites = src.sites && typeof src.sites === "object" ? src.sites : {};
+  const sites = {};
+  for (const k of SITE_KEYS) {
+    sites[k] = srcSites[k] !== false;
+  }
+  return {
+    enabled: src.enabled !== false,
+    html5: src.html5 !== false,
+    sites,
+  };
+}
+
+const bEnabled = document.getElementById("b-enabled");
+const bHtml5 = document.getElementById("b-html5");
+const bSubGroup = document.getElementById("b-sub-group");
+const bReset = document.getElementById("b-reset");
+const bSiteInputs = {};
+for (const k of SITE_KEYS) {
+  bSiteInputs[k] = document.getElementById(`b-site-${k}`);
+}
+
+let btnCfg = normalizeBtnCfg(null);
+
+function syncBtnCfgUI() {
+  bEnabled.checked = btnCfg.enabled;
+  bHtml5.checked = btnCfg.html5;
+  bHtml5.disabled = !btnCfg.enabled;
+  bSubGroup.classList.toggle("dim", !btnCfg.enabled);
+  bReset.disabled = !btnCfg.enabled;
+  for (const k of SITE_KEYS) {
+    if (bSiteInputs[k]) {
+      bSiteInputs[k].checked = btnCfg.sites[k];
+      bSiteInputs[k].disabled = !btnCfg.enabled;
+    }
+  }
+}
+
+function saveBtnCfg() {
+  chrome.storage.local.set({ bdv_btn_cfg: btnCfg });
+}
+
+chrome.storage.local.get(["bdv_btn_cfg"], (r) => {
+  btnCfg = normalizeBtnCfg(r?.bdv_btn_cfg);
+  syncBtnCfgUI();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.bdv_btn_cfg) {
+    btnCfg = normalizeBtnCfg(changes.bdv_btn_cfg.newValue);
+    syncBtnCfgUI();
+  }
+});
+
+bEnabled.addEventListener("change", () => {
+  btnCfg.enabled = bEnabled.checked;
+  syncBtnCfgUI();
+  saveBtnCfg();
+});
+
+bHtml5.addEventListener("change", () => {
+  btnCfg.html5 = bHtml5.checked;
+  saveBtnCfg();
+});
+
+for (const k of SITE_KEYS) {
+  if (bSiteInputs[k]) {
+    bSiteInputs[k].addEventListener("change", () => {
+      btnCfg.sites[k] = bSiteInputs[k].checked;
+      saveBtnCfg();
+    });
+  }
+}
+
+bReset.addEventListener("click", () => {
+  btnCfg = normalizeBtnCfg(null);
+  syncBtnCfgUI();
+  saveBtnCfg();
+});
+
 const cBlur = document.getElementById("c-blur");
 const cBlurV = document.getElementById("c-blur-v");
 const cOp = document.getElementById("c-op");

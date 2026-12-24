@@ -33,7 +33,7 @@
   .pill.on::before { content: "● "; color: #4ade80; font-size: 9px; }
   .pill.off { background: rgba(239, 68, 68, 0.12); color: #fca5a5; border-color: rgba(239, 68, 68, 0.28); }
 
-  label { display: block; font-size: 11px; color: #a1a1aa; margin-bottom: 5px; font-weight: 600; }
+  label.fld { display: block; font-size: 11px; color: #a1a1aa; margin-bottom: 5px; font-weight: 600; }
   input[type="text"], select {
     width: 100%; padding: 9px 11px; border-radius: 9px;
     border: 1px solid rgba(255, 255, 255, 0.11);
@@ -83,10 +83,11 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    user-select: none;
   }
   details.cfg summary::after { content: "▾"; opacity: 0.7; }
   details.cfg[open] summary::after { content: "▴"; }
-  .cfg-body { margin-top: 10px; display: flex; flex-direction: column; gap: 9px; }
+  .cfg-body { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
   .cfg-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; color: #a1a1aa; }
   .cfg-row input[type="range"] { flex: 1; accent-color: #ffffff; cursor: pointer; }
   .cfg-row input[type="color"] { width: 34px; height: 22px; border: 1px solid rgba(255,255,255,0.2); border-radius: 5px; background: transparent; cursor: pointer; padding: 0; }
@@ -101,6 +102,65 @@
     color: #e4e4e7; cursor: pointer;
   }
   .mini-btn:hover { background: #27272a; }
+  .mini-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .tg-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: #141416;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 11.5px;
+    color: #e4e4e7;
+    cursor: pointer;
+    user-select: none;
+  }
+  .tg-row.master {
+    background: #1b1b20;
+    border-color: rgba(255, 255, 255, 0.14);
+    font-weight: 700;
+  }
+  .tg-sub { display: flex; flex-direction: column; gap: 7px; transition: opacity 0.15s ease; }
+  .tg-sub.dim { opacity: 0.42; }
+  .tg-sep { height: 1px; background: rgba(255, 255, 255, 0.07); margin: 1px 0; }
+  .tg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .tg-grid .tg-row { font-size: 11px; padding: 5px 7px; }
+  .sw {
+    position: relative;
+    width: 30px;
+    height: 17px;
+    flex-shrink: 0;
+  }
+  .sw input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+  }
+  .sw-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: #3f3f46;
+    transition: background 0.15s ease;
+  }
+  .sw-track::after {
+    content: "";
+    position: absolute;
+    width: 13px;
+    height: 13px;
+    left: 2px;
+    top: 2px;
+    border-radius: 50%;
+    background: #fafafa;
+    transition: transform 0.15s ease;
+  }
+  .sw input:checked + .sw-track { background: #22c55e; }
+  .sw input:checked + .sw-track::after { transform: translateX(13px); }
+  .sw input:disabled + .sw-track { cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -112,12 +172,12 @@
     <span id="conn-pill" class="pill">Kontrol...</span>
   </div>
 
-  <label for="url">Video / GIF Linki</label>
+  <label class="fld" for="url">Video / GIF Linki</label>
   <input id="url" type="text" placeholder="https://..." />
 
   <div class="row">
     <div>
-      <label for="format">Format</label>
+      <label class="fld" for="format">Format</label>
       <select id="format">
         <option value="video" selected>Video (MP4)</option>
         <option value="audio">Ses (MP3)</option>
@@ -125,7 +185,7 @@
       </select>
     </div>
     <div>
-      <label for="quality">Kalite / Bitrate</label>
+      <label class="fld" for="quality">Kalite / Bitrate</label>
       <select id="quality">
         <option value="best">En İyi</option>
         <option value="2160">4K (2160p)</option>
@@ -151,6 +211,60 @@
   </div>
 
   <div id="msg" class="msg"></div>
+
+  <details class="cfg">
+    <summary>İndirme Butonları</summary>
+    <div class="cfg-body">
+      <label class="tg-row master">
+        <span>Tüm indirme butonları</span>
+        <span class="sw"><input id="b-enabled" type="checkbox" checked /><span class="sw-track"></span></span>
+      </label>
+
+      <div id="b-sub-group" class="tg-sub">
+        <label class="tg-row">
+          <span>Diğer siteler (genel HTML5 video)</span>
+          <span class="sw"><input id="b-html5" type="checkbox" checked /><span class="sw-track"></span></span>
+        </label>
+
+        <div class="tg-sep"></div>
+
+        <div class="tg-grid">
+          <label class="tg-row">
+            <span>YouTube</span>
+            <span class="sw"><input id="b-site-youtube" type="checkbox" checked /><span class="sw-track"></span></span>
+          </label>
+          <label class="tg-row">
+            <span>Instagram</span>
+            <span class="sw"><input id="b-site-instagram" type="checkbox" checked /><span class="sw-track"></span></span>
+          </label>
+          <label class="tg-row">
+            <span>X (Twitter)</span>
+            <span class="sw"><input id="b-site-x" type="checkbox" checked /><span class="sw-track"></span></span>
+          </label>
+          <label class="tg-row">
+            <span>Reddit</span>
+            <span class="sw"><input id="b-site-reddit" type="checkbox" checked /><span class="sw-track"></span></span>
+          </label>
+          <label class="tg-row">
+            <span>TikTok</span>
+            <span class="sw"><input id="b-site-tiktok" type="checkbox" checked /><span class="sw-track"></span></span>
+          </label>
+          <label class="tg-row">
+            <span>Pornhub</span>
+            <span class="sw"><input id="b-site-pornhub" type="checkbox" checked /><span class="sw-track"></span></span>
+          </label>
+          <label class="tg-row">
+            <span>Rule34</span>
+            <span class="sw"><input id="b-site-rule34" type="checkbox" checked /><span class="sw-track"></span></span>
+          </label>
+        </div>
+
+        <div class="cfg-row" style="justify-content:flex-end;">
+          <button id="b-reset" type="button" class="mini-btn">Tümünü Aç</button>
+        </div>
+      </div>
+    </div>
+  </details>
 
   <details class="cfg">
     <summary>Görünüm &amp; Blur Ayarları</summary>
@@ -183,7 +297,7 @@
           <option value="white">Beyaz</option>
           <option value="black">Siyah</option>
         </select>
-        <button id="c-reset" class="mini-btn">Sıfırla</button>
+        <button id="c-reset" type="button" class="mini-btn">Sıfırla</button>
       </div>
     </div>
   </details>
