@@ -1,54 +1,52 @@
 {
-  "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Bazen De Video",
-  "version": "1.12.18",
-  "identifier": "com.ege.videoindirici",
-  "build": {
-    "frontendDist": "./ui"
-  },
-  "app": {
-    "withGlobalTauri": true,
-    "windows": [
-      {
-        "label": "main",
-        "title": "Bazen De Video",
-        "width": 980,
-        "height": 700,
-        "minWidth": 720,
-        "minHeight": 540,
-        "resizable": true,
-        "center": true,
-        "visible": false
-      }
-    ],
-    "security": {
-      "csp": null
-    }
-  },
-  "bundle": {
-    "active": true,
-    "targets": [
-      "nsis"
-    ],
-    "icon": [
-      "icons/icon.ico",
-      "icons/icon.png"
-    ],
-    "resources": [
-      "resources/bin/*"
-    ],
-    "windows": {
-      "webviewInstallMode": {
-        "type": "embedBootstrapper"
-      },
-      "nsis": {
-        "installMode": "currentUser",
-        "languages": [
-          "Turkish",
-          "English"
-        ],
-        "displayLanguageSelector": false
-      }
-    }
-  }
+    "$schema":  "https://schema.tauri.app/config/2",
+    "productName":  "Bazen De Video",
+    "version":  "1.12.19",
+    "identifier":  "com.ege.videoindirici",
+    "build":  {
+                  "frontendDist":  "./ui"
+              },
+    "app":  {
+                "withGlobalTauri":  true,
+                "windows":  [
+                                {
+                                    "title":  "Bazen De Video",
+                                    "width":  980,
+                                    "height":  700,
+                                    "minWidth":  720,
+                                    "minHeight":  540,
+                                    "resizable":  true,
+                                    "center":  true
+                                }
+                            ],
+                "security":  {
+                                 "csp":  null
+                             }
+            },
+    "bundle":  {
+                   "active":  true,
+                   "targets":  [
+                                   "nsis"
+                               ],
+                   "icon":  [
+                                "icons/icon.ico",
+                                "icons/icon.png"
+                            ],
+                   "resources":  [
+                                     "resources/bin/*"
+                                 ],
+                   "windows":  {
+                                   "webviewInstallMode":  {
+                                                              "type":  "embedBootstrapper"
+                                                          },
+                                   "nsis":  {
+                                                "installMode":  "currentUser",
+                                                "languages":  [
+                                                                  "Turkish",
+                                                                  "English"
+                                                              ],
+                                                "displayLanguageSelector":  false
+                                            }
+                               }
+               }
 }

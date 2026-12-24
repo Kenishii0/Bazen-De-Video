@@ -4,25 +4,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, State};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.18";
+const CURRENT_VERSION: &str = "1.12.19";
 const GITHUB_REPO: &str = "Kenishii0/Bazen-De-Video";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
-const BRIDGE_PORT: u16 = 45820;
-const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const AUTOSTART_REG_NAME: &str = "BazenDeVideo";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
 
 const EXT_MANIFEST: &str = include_str!("../extension/manifest.json");
@@ -33,42 +26,6 @@ const EXT_POPUP_HTML: &str = include_str!("../extension/popup.html");
 const EXT_POPUP_JS: &str = include_str!("../extension/popup.js");
 const EXT_ICON_32: &[u8] = include_bytes!("../icons/32x32.png");
 const EXT_ICON_128: &[u8] = include_bytes!("../icons/128x128.png");
-
-struct QuitFlag(AtomicBool);
-
-#[derive(Serialize, Deserialize, Clone)]
-struct AppSettings {
-    #[serde(default)]
-    autostart: bool,
-    #[serde(default = "default_true")]
-    start_in_tray: bool,
-    #[serde(default = "default_true")]
-    close_to_tray: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            autostart: false,
-            start_in_tray: true,
-            close_to_tray: true,
-        }
-    }
-}
-
-#[derive(Serialize, Clone)]
-struct AppSettingsView {
-    autostart: bool,
-    start_in_tray: bool,
-    close_to_tray: bool,
-    autostart_registered: bool,
-}
-
-type SharedSettings = Arc<Mutex<AppSettings>>;
 
 #[derive(Serialize, Clone)]
 struct ProgressPayload {
@@ -81,9 +38,6 @@ struct ProgressPayload {
 
 #[derive(Serialize, Clone, Default)]
 struct BridgeStatus {
-    bridge_ok: bool,
-    bridge_addr: String,
-    bridge_error: String,
     active: bool,
     active_id: Option<u64>,
     queue_len: usize,
@@ -320,169 +274,6 @@ fn app_bin_dir() -> PathBuf {
     app_data_dir().join("bin")
 }
 
-fn settings_file_path() -> PathBuf {
-    app_data_dir().join("settings.json")
-}
-
-fn load_settings() -> AppSettings {
-    let path = settings_file_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return AppSettings::default();
-    };
-    serde_json::from_str::<AppSettings>(&raw).unwrap_or_default()
-}
-
-fn save_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
-    let dir = app_data_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Ayar klasörü oluşturulamadı: {}", e))?;
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("Ayarlar serileştirilemedi: {}", e))?;
-    fs::write(settings_file_path(), json)
-        .map_err(|e| format!("Ayar dosyası yazılamadı: {}", e))
-}
-
-fn is_autostart_registered() -> bool {
-    silent_cmd("reg.exe")
-        .args(["query", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn apply_autostart_registry(enabled: bool, start_in_tray: bool) -> Result<(), String> {
-    if enabled {
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("Uygulama yolu alınamadı: {}", e))?;
-        let val = if start_in_tray {
-            format!("\"{}\" --autostart", exe.display())
-        } else {
-            format!("\"{}\"", exe.display())
-        };
-        let out = silent_cmd("reg.exe")
-            .args([
-                "add",
-                AUTOSTART_REG_KEY,
-                "/v",
-                AUTOSTART_REG_NAME,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &val,
-                "/f",
-            ])
-            .output()
-            .map_err(|e| format!("Başlangıç kaydı çalıştırılamadı: {}", e))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() {
-                "Windows başlangıç kaydı eklenemedi.".to_string()
-            } else {
-                format!("Windows başlangıç kaydı eklenemedi: {}", err)
-            });
-        }
-        Ok(())
-    } else {
-        if !is_autostart_registered() {
-            return Ok(());
-        }
-        let out = silent_cmd("reg.exe")
-            .args(["delete", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME, "/f"])
-            .output()
-            .map_err(|e| format!("Başlangıç kaydı silinemedi: {}", e))?;
-        if !out.status.success() && is_autostart_registered() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() {
-                "Windows başlangıç kaydı kaldırılamadı.".to_string()
-            } else {
-                format!("Windows başlangıç kaydı kaldırılamadı: {}", err)
-            });
-        }
-        Ok(())
-    }
-}
-
-fn show_main_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-}
-
-fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let show_i = MenuItem::with_id(app, "show", "Göster", true, None::<&str>)?;
-    let dl_i = MenuItem::with_id(app, "downloads", "İndirilenler Klasörü", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_i = MenuItem::with_id(app, "quit", "Tamamen Çık", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_i, &dl_i, &sep, &quit_i])?;
-
-    let mut builder = TrayIconBuilder::with_id("bdv-tray")
-        .tooltip("Bazen De Video")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window(app),
-            "downloads" => open_downloads(),
-            "quit" => {
-                app.state::<QuitFlag>().0.store(true, Ordering::SeqCst);
-                app.exit(0);
-            }
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main_window(tray.app_handle());
-            }
-        });
-
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
-
-    let _ = builder.build(app)?;
-    Ok(())
-}
-
-fn bridge_socket_addr() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], BRIDGE_PORT))
-}
-
-fn ping_existing_instance() -> bool {
-    let Ok(mut stream) =
-        TcpStream::connect_timeout(&bridge_socket_addr(), Duration::from_millis(250))
-    else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
-    let req = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1:45820\r\nConnection: close\r\n\r\n";
-    if stream.write_all(req.as_bytes()).is_err() {
-        return false;
-    }
-    let mut resp = String::new();
-    let _ = stream.read_to_string(&mut resp);
-    resp.contains("\"app\":\"bazen-de-video\"")
-        || (resp.contains("\"ok\":true") && resp.contains("\"version\""))
-}
-
-fn notify_existing_instance_show() {
-    let Ok(mut stream) =
-        TcpStream::connect_timeout(&bridge_socket_addr(), Duration::from_millis(300))
-    else {
-        return;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
-    let req = "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1:45820\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    let _ = stream.write_all(req.as_bytes());
-    let _ = stream.flush();
-}
-
 fn find_cookies_file() -> Option<PathBuf> {
     let cand = app_data_dir().join("cookies.txt");
     if cand
@@ -517,6 +308,7 @@ fn append_log(level: &str, msg: &str) {
     let _ = fs::create_dir_all(&dir);
     let path = log_file_path();
 
+    // 2 MB üstüne çıkarsa dosyayı sıfırla (diskte yer kaplamasın)
     if let Ok(meta) = fs::metadata(&path) {
         if meta.len() > 2 * 1024 * 1024 {
             let _ = fs::write(&path, "");
@@ -1382,7 +1174,7 @@ fn run_download_local(
     }
 
     let dir = find_tool_dir().ok_or_else(|| {
-        "Gerekli araçlar bulunamadı. Sol menüden 'Ayarlar' sekmesine girip 'Eksik Araçları İndir / Kur' butonuna bas.".to_string()
+        "Gerekli araçlar bulunamadı. Sol menüden 'Ayarlar & Kurulum' sekmesine girip 'Eksik Araçları İndir / Kur' butonuna bas.".to_string()
     })?;
 
     let ytdlp_path = dir.join("yt-dlp.exe");
@@ -1402,7 +1194,7 @@ fn run_download_local(
             "Kırpma"
         };
         let err_msg = format!(
-            "{} için ffmpeg.exe gerekli. 'Ayarlar' sekmesinden araçları kur.",
+            "{} için ffmpeg.exe gerekli. 'Ayarlar & Kurulum' sekmesinden araçları kur.",
             label
         );
         append_log("ERROR", &format!("[{}] {}", source, err_msg));
@@ -1890,8 +1682,7 @@ fn run_download_local(
                                 ),
                             );
                         } else {
-                            let can_transcode_video =
-                                has_trim || (short_side > 0 && short_side <= 1080);
+                            let can_transcode_video = has_trim || (short_side > 0 && short_side <= 1080);
                             if has_ffmpeg && (has_trim || video_ok || can_transcode_video) {
                                 match transcode_or_trim_video(
                                     app,
@@ -2187,6 +1978,7 @@ fn start_queue_worker(app: AppHandle, bridge: SharedBridgeStatus, queue: SharedQ
                 }
             }
 
+            // Eski tamamlanmış kayıtları sınırla
             let finished_count = q
                 .items
                 .iter()
@@ -2240,34 +2032,30 @@ fn start_queue_worker(app: AppHandle, bridge: SharedBridgeStatus, queue: SharedQ
 
 fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Accept\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 86400\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
 }
 
-fn start_local_bridge(
-    app: AppHandle,
-    listener: TcpListener,
-    status: SharedBridgeStatus,
-    queue: SharedQueue,
-) {
-    if let Ok(mut b) = status.lock() {
-        b.bridge_ok = true;
-        b.bridge_addr = BRIDGE_ADDR.to_string();
-        b.bridge_error.clear();
-    }
-    append_log("INFO", &format!("Köprü dinlemede: http://{}", BRIDGE_ADDR));
-
+fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus, queue: SharedQueue) {
     std::thread::spawn(move || {
+        let listener = match TcpListener::bind(BRIDGE_ADDR) {
+            Ok(l) => l,
+            Err(e) => {
+                append_log("ERROR", &format!("Köprü başlatılamadı ({}): {}", BRIDGE_ADDR, e));
+                return;
+            }
+        };
+
         for stream in listener.incoming().flatten() {
             let app_c = app.clone();
             let status_c = status.clone();
             let queue_c = queue.clone();
             std::thread::spawn(move || {
                 let mut stream = stream;
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
 
                 let mut buf = Vec::with_capacity(4096);
                 let mut tmp = [0u8; 1024];
@@ -2293,12 +2081,7 @@ fn start_local_bridge(
                 let first_line = header_str.lines().next().unwrap_or("");
                 let mut parts = first_line.split_whitespace();
                 let method = parts.next().unwrap_or("");
-                let raw_path = parts.next().unwrap_or("");
-                let clean_path = raw_path.split('?').next().unwrap_or(raw_path);
-                let path = match clean_path.trim_end_matches('/') {
-                    "" => "/",
-                    other => other,
-                };
+                let path = parts.next().unwrap_or("");
 
                 if method == "OPTIONS" {
                     write_http_response(&mut stream, "204 No Content", "text/plain", "");
@@ -2306,12 +2089,7 @@ fn start_local_bridge(
                 }
 
                 if method == "GET" && path == "/ping" {
-                    let body = serde_json::json!({
-                        "ok": true,
-                        "app": "bazen-de-video",
-                        "version": CURRENT_VERSION
-                    })
-                    .to_string();
+                    let body = serde_json::json!({ "ok": true, "version": CURRENT_VERSION }).to_string();
                     write_http_response(&mut stream, "200 OK", "application/json", &body);
                     return;
                 }
@@ -2332,41 +2110,6 @@ fn start_local_bridge(
                         .map(|g| serde_json::to_string(&g.items).unwrap_or_else(|_| "[]".to_string()))
                         .unwrap_or_else(|_| "[]".to_string());
                     write_http_response(&mut stream, "200 OK", "application/json", &body);
-                    return;
-                }
-
-                if method == "POST" && path == "/api/show" {
-                    let origin_val = header_str.lines().find_map(|l| {
-                        if l.to_ascii_lowercase().starts_with("origin:") {
-                            Some(l.split_once(':')?.1.trim().to_ascii_lowercase())
-                        } else {
-                            None
-                        }
-                    });
-                    let origin_allowed = match origin_val.as_deref() {
-                        None | Some("") => true,
-                        Some(o) => {
-                            o.starts_with("chrome-extension://")
-                                || o.starts_with("edge-extension://")
-                                || o.starts_with("moz-extension://")
-                        }
-                    };
-                    if origin_allowed {
-                        show_main_window(&app_c);
-                        write_http_response(
-                            &mut stream,
-                            "200 OK",
-                            "application/json",
-                            r#"{"ok":true}"#,
-                        );
-                    } else {
-                        write_http_response(
-                            &mut stream,
-                            "403 Forbidden",
-                            "application/json",
-                            r#"{"error":"İzin verilmedi"}"#,
-                        );
-                    }
                     return;
                 }
 
@@ -2436,12 +2179,7 @@ fn start_local_bridge(
                         }
                         Err(e) => {
                             let body = serde_json::json!({ "error": e }).to_string();
-                            write_http_response(
-                                &mut stream,
-                                "400 Bad Request",
-                                "application/json",
-                                &body,
-                            );
+                            write_http_response(&mut stream, "400 Bad Request", "application/json", &body);
                         }
                     }
                     return;
@@ -2517,67 +2255,6 @@ fn sub_sort_key(opt: &SubtitleOption) -> (u8, u8, String) {
 }
 
 #[tauri::command]
-fn get_app_settings(settings: State<'_, SharedSettings>) -> AppSettingsView {
-    let s = settings
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    AppSettingsView {
-        autostart: s.autostart,
-        start_in_tray: s.start_in_tray,
-        close_to_tray: s.close_to_tray,
-        autostart_registered: is_autostart_registered(),
-    }
-}
-
-#[tauri::command]
-fn save_app_settings(
-    settings: State<'_, SharedSettings>,
-    autostart: bool,
-    start_in_tray: bool,
-    close_to_tray: bool,
-) -> Result<AppSettingsView, String> {
-    apply_autostart_registry(autostart, start_in_tray)?;
-    let next = AppSettings {
-        autostart,
-        start_in_tray,
-        close_to_tray,
-    };
-    save_settings_to_disk(&next)?;
-    if let Ok(mut g) = settings.lock() {
-        *g = next.clone();
-    }
-    append_log(
-        "INFO",
-        &format!(
-            "Sistem ayarları güncellendi: autostart={} start_in_tray={} close_to_tray={}",
-            next.autostart, next.start_in_tray, next.close_to_tray
-        ),
-    );
-    Ok(AppSettingsView {
-        autostart: next.autostart,
-        start_in_tray: next.start_in_tray,
-        close_to_tray: next.close_to_tray,
-        autostart_registered: is_autostart_registered(),
-    })
-}
-
-#[tauri::command]
-fn get_bridge_status(bridge: State<'_, SharedBridgeStatus>) -> BridgeStatus {
-    bridge
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-fn hide_to_tray(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
-}
-
-#[tauri::command]
 async fn fetch_video_info(url: String) -> Result<VideoPreview, String> {
     let raw_url = url.trim().to_string();
     if raw_url.is_empty() {
@@ -2590,7 +2267,7 @@ async fn fetch_video_info(url: String) -> Result<VideoPreview, String> {
 
     tauri::async_runtime::spawn_blocking(move || {
         let dir = find_tool_dir().ok_or_else(|| {
-            "Gerekli araçlar bulunamadı. 'Ayarlar' sekmesinden araçları kur.".to_string()
+            "Gerekli araçlar bulunamadı. 'Ayarlar & Kurulum' sekmesinden araçları kur.".to_string()
         })?;
         let ytdlp_path = dir.join("yt-dlp.exe");
         let deno_opt = find_deno_path(&dir);
@@ -2710,10 +2387,7 @@ async fn fetch_video_info(url: String) -> Result<VideoPreview, String> {
         }
         if let Some(obj) = v.get("automatic_captions").and_then(|x| x.as_object()) {
             for (lang, val) in obj {
-                if lang == "live_chat"
-                    || manual_langs.contains(lang)
-                    || !is_common_auto_sub_lang(lang)
-                {
+                if lang == "live_chat" || manual_langs.contains(lang) || !is_common_auto_sub_lang(lang) {
                     continue;
                 }
                 subtitles.push(SubtitleOption {
@@ -3103,9 +2777,8 @@ async fn install_update(app: AppHandle, download_url: String) -> Result<String, 
         .spawn()
         .map_err(|e| format!("Kurulum başlatılamadı: {}", e))?;
 
-    app.state::<QuitFlag>().0.store(true, Ordering::SeqCst);
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(800));
+        std::thread::sleep(std::time::Duration::from_millis(800));
         std::process::exit(0);
     });
 
@@ -3385,39 +3058,7 @@ fn main() {
         );
     }
 
-    let args: Vec<String> = std::env::args().collect();
-    let launched_from_autostart = args.iter().any(|a| a == "--autostart" || a == "--hidden");
-
-    let (prebound_listener, bridge_bind_err) = match TcpListener::bind(BRIDGE_ADDR) {
-        Ok(l) => (Some(l), None),
-        Err(e) => {
-            if ping_existing_instance() {
-                if !launched_from_autostart {
-                    notify_existing_instance_show();
-                }
-                return;
-            }
-            let msg = format!("Köprü portu ({}) açılamadı: {}", BRIDGE_ADDR, e);
-            append_log("ERROR", &msg);
-            (None, Some(msg))
-        }
-    };
-
-    let loaded_settings = load_settings();
-    if loaded_settings.autostart {
-        if let Err(e) = apply_autostart_registry(true, loaded_settings.start_in_tray) {
-            append_log("WARN", &format!("Başlangıç kaydı yenilenemedi: {}", e));
-        }
-    }
-    let start_hidden = launched_from_autostart && loaded_settings.start_in_tray;
-
-    let settings_state: SharedSettings = Arc::new(Mutex::new(loaded_settings));
-    let bridge_status: SharedBridgeStatus = Arc::new(Mutex::new(BridgeStatus {
-        bridge_ok: prebound_listener.is_some(),
-        bridge_addr: BRIDGE_ADDR.to_string(),
-        bridge_error: bridge_bind_err.unwrap_or_default(),
-        ..BridgeStatus::default()
-    }));
+    let bridge_status: SharedBridgeStatus = Arc::new(Mutex::new(BridgeStatus::default()));
     let queue_state: SharedQueue = Arc::new(QueueState {
         inner: Mutex::new(QueueInner::new()),
         cvar: Condvar::new(),
@@ -3429,53 +3070,16 @@ fn main() {
     let q_bridge = queue_state.clone();
 
     tauri::Builder::default()
-        .manage(QuitFlag(AtomicBool::new(false)))
-        .manage(settings_state)
         .manage(bridge_status)
         .manage(queue_state)
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let close_to_tray = window
-                    .app_handle()
-                    .state::<SharedSettings>()
-                    .lock()
-                    .map(|s| s.close_to_tray)
-                    .unwrap_or(true);
-                let is_quitting = window
-                    .app_handle()
-                    .state::<QuitFlag>()
-                    .0
-                    .load(Ordering::SeqCst);
-                if close_to_tray && !is_quitting {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-            }
-        })
         .setup(move |app| {
-            append_log(
-                "INFO",
-                &format!(
-                    "Bazen De Video v{} başlatıldı (autostart_arg={} gizli={}).",
-                    CURRENT_VERSION, launched_from_autostart, start_hidden
-                ),
-            );
-            setup_tray(app.handle())?;
+            append_log("INFO", &format!("Bazen De Video v{} başlatıldı.", CURRENT_VERSION));
             start_queue_worker(app.handle().clone(), b_worker, q_worker);
-            if let Some(listener) = prebound_listener {
-                start_local_bridge(app.handle().clone(), listener, b_bridge, q_bridge);
-            }
-            if !start_hidden {
-                show_main_window(app.handle());
-            }
+            start_local_bridge(app.handle().clone(), b_bridge, q_bridge);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_app_version,
-            get_app_settings,
-            save_app_settings,
-            get_bridge_status,
-            hide_to_tray,
             check_local_tools,
             check_for_update,
             install_update,
