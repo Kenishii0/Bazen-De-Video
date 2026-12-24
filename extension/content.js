@@ -502,7 +502,7 @@
     sharedMenu.innerHTML = "";
     const head = document.createElement("div");
     head.className = "bdv-menu-head";
-    head.innerHTML = isGif ? "<span>Bazen De Video</span><span>GIF Seç</span>" : "<span>Bazen De Video</span><span>Format Seç</span>";
+    head.innerHTML = isGif ? "<span>Şipşak</span><span>GIF Seç</span>" : "<span>Şipşak</span><span>Format Seç</span>";
     sharedMenu.appendChild(head);
 
     const list = isGif ? GIF_PRESETS : PRESETS;
@@ -628,7 +628,7 @@
     btn.type = "button";
     btn.className = "bdv-btn";
     btn.setAttribute("aria-label", isGif ? "GIF indir" : "İndir");
-    btn.title = isGif ? "Bazen De Video — GIF olarak indir" : "Bazen De Video — Format seçip indir";
+    btn.title = isGif ? "Şipşak — GIF olarak indir" : "Şipşak — Format seçip indir";
 
     const bar = document.createElement("span");
     bar.className = "bdv-bar";
@@ -747,7 +747,7 @@
           console.warn("[BDV] İndirme reddedildi:", res);
           setFinished(false, res?.offline ? "Kapalı" : "Hata");
           showToast(
-            res?.offline ? "Bazen De Video uygulaması kapalı. Açıp tekrar dene." : res?.error || "İndirme başlatılamadı.",
+            res?.offline ? "Şipşak uygulaması kapalı. Açıp tekrar dene." : res?.error || "İndirme başlatılamadı.",
             "err",
             5200
           );

@@ -327,10 +327,10 @@ $backupInfo = if ($backedUpCount -gt 0) { "_yedek\$stamp" } else { "(yeni dosya)
 Write-Host ""
 Write-Host "Tamamlandi! Tam yazilan: $writtenFiles | Yamalanan: $patchedFiles | Yedek: $backupInfo" -ForegroundColor Cyan
 
-$extDest = Join-Path $env:USERPROFILE "Downloads\BazenDeVideo-Eklenti"
+$extDest = Join-Path $env:USERPROFILE "Downloads\Sipsak-Eklenti"
 if ($extChanged -and (Test-Path -LiteralPath $extDest)) {
     Copy-Item -Path (Join-Path $root "extension\*") -Destination $extDest -Recurse -Force
-    Write-Host "[SENKRON] Eklenti Indirilenler\BazenDeVideo-Eklenti klasorune kopyalandi." -ForegroundColor Yellow
+    Write-Host "[SENKRON] Eklenti Indirilenler\Sipsak-Eklenti klasorune kopyalandi." -ForegroundColor Yellow
 }
 
 $cargoCheckOk = $true

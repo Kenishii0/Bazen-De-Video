@@ -56,7 +56,7 @@ function checkConn() {
     } else {
       connPill.className = "pill off";
       connPill.textContent = "Kapalı";
-      setMsg("Bazen De Video masaüstü uygulaması kapalı.", "err");
+      setMsg("Şipşak masaüstü uygulaması kapalı.", "err");
     }
   });
 }

@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="UTF-8" />
-<title>Bazen De Video</title>
+<title>Şipşak</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
   body {
@@ -19,10 +19,17 @@
   }
   .brand { display: flex; align-items: center; gap: 9px; }
   .logo {
-    width: 26px; height: 26px; border-radius: 8px;
-    background: #ffffff; color: #09090b;
+    width: 28px; height: 28px; border-radius: 8px;
+    background: transparent;
     display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 13px;
+    overflow: hidden;
+    flex-shrink: 0;
+    filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.42));
+  }
+  .logo img {
+    width: 100%; height: 100%;
+    object-fit: contain;
+    display: block;
   }
   .title { font-size: 14px; font-weight: 700; color: #fafafa; }
   .pill {
@@ -166,8 +173,8 @@
 <body>
   <div class="head">
     <div class="brand">
-      <div class="logo">B</div>
-      <span class="title">Bazen De Video</span>
+      <div class="logo"><img src="icon128.png" alt="Şipşak" /></div>
+      <span class="title">Şipşak</span>
     </div>
     <span id="conn-pill" class="pill">Kontrol...</span>
   </div>

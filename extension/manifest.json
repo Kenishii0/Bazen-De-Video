@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Bazen De Video",
+  "name": "Şipşak",
   "version": "1.5.0",
   "description": "YouTube, TikTok, Instagram, X, Reddit, Pornhub, Rule34 ve tüm video sitelerinde temaya uyumlu İndir butonu ve animasyonlu ilerleme çubuğu.",
   "icons": {
@@ -15,7 +15,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Bazen De Video",
+    "default_title": "Şipşak",
     "default_popup": "popup.html",
     "default_icon": {
       "32": "icon32.png",

@@ -17,8 +17,8 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.21";
-const GITHUB_REPO: &str = "Kenishii0/Bazen-De-Video";
+const CURRENT_VERSION: &str = "1.12.22";
+const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
 
@@ -275,7 +275,8 @@ fn app_data_dir() -> PathBuf {
 }
 
 const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const AUTOSTART_REG_NAME: &str = "BazenDeVideo";
+const AUTOSTART_REG_NAME: &str = "Sipsak";
+const LEGACY_AUTOSTART_REG_NAME: &str = "BazenDeVideo";
 
 #[derive(Serialize, Deserialize, Clone)]
 struct AppSettings {
@@ -382,6 +383,18 @@ fn apply_autostart_registry(enabled: bool, minimized: bool) -> Result<(), String
                 });
             }
         }
+    }
+    let legacy_exists = Command::new("reg")
+        .args(["query", AUTOSTART_REG_KEY, "/v", LEGACY_AUTOSTART_REG_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if legacy_exists {
+        let _ = Command::new("reg")
+            .args(["delete", AUTOSTART_REG_KEY, "/v", LEGACY_AUTOSTART_REG_NAME, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
     }
     Ok(())
 }
@@ -1325,7 +1338,7 @@ fn run_download_local(
 
     if is_gif && !has_trim && is_direct_gif_url(&url) {
         append_log("INFO", &format!("[{}] Doğrudan GIF indiriliyor: {}", source, url));
-        let gif_out = out_dir.join(format!("BazenDeVideo_{}.gif", now_secs()));
+        let gif_out = out_dir.join(format!("Sipsak_{}.gif", now_secs()));
         update_job_progress(
             app,
             bridge,
@@ -1714,7 +1727,7 @@ fn run_download_local(
                 true,
             );
 
-            let gif_out = out_dir.join(format!("BazenDeVideo_{}.gif", ts));
+            let gif_out = out_dir.join(format!("Sipsak_{}.gif", ts));
             let scale_w = if opts.quality == "480" {
                 "480"
             } else if opts.quality == "720" {
@@ -2933,7 +2946,7 @@ async fn install_update(app: AppHandle, download_url: String) -> Result<String, 
 
     append_log("INFO", &format!("Güncelleme indiriliyor: {}", url));
     emit_progress(&app, "update", "Güncelleme GitHub'dan indiriliyor...", 10.0, "-", "-");
-    let setup_path = std::env::temp_dir().join("BazenDeVideo-Update.exe");
+    let setup_path = std::env::temp_dir().join("Sipsak-Update.exe");
     let _ = fs::remove_file(&setup_path);
 
     let ua = format!("BazenDeVideo/{}", CURRENT_VERSION);
@@ -3200,7 +3213,7 @@ fn clear_logs() -> String {
 
 #[tauri::command]
 fn prepare_extension() -> Result<String, String> {
-    let base = downloads_dir().join("BazenDeVideo-Eklenti");
+    let base = downloads_dir().join("Sipsak-Eklenti");
 
     fs::create_dir_all(&base).map_err(|e| format!("Klasör oluşturulamadı: {}", e))?;
 
@@ -3276,7 +3289,7 @@ fn main() {
         .manage(app_settings)
         .manage(exit_flag)
         .setup(move |app| {
-            append_log("INFO", &format!("Bazen De Video v{} başlatıldı.", CURRENT_VERSION));
+            append_log("INFO", &format!("Şipşak v{} başlatıldı.", CURRENT_VERSION));
             start_queue_worker(app.handle().clone(), b_worker, q_worker);
             start_local_bridge(app.handle().clone(), b_bridge, q_bridge);
 
@@ -3295,7 +3308,7 @@ fn main() {
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
-                .tooltip("Bazen De Video")
+                .tooltip("Şipşak")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
