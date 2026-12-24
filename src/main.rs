@@ -17,7 +17,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.16";
+const CURRENT_VERSION: &str = "1.12.17";
 const GITHUB_REPO: &str = "Kenishii0/Bazen-De-Video";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const BRIDGE_PORT: u16 = 45820;
