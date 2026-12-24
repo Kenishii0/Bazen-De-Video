@@ -1,0 +1,1306 @@
+(() => {
+  if (window.__bdvExtLoaded) return;
+  window.__bdvExtLoaded = true;
+
+  const DL_ICON =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 20h14"/></svg>';
+
+  /* Reddit Shadow DOM içine enjekte edilen izole buton stili */
+  const SHADOW_BTN_CSS = `
+    .bdv-wrap {
+      --bdv-bg: rgba(255, 255, 255, 0.08);
+      --bdv-bg-hover: rgba(255, 255, 255, 0.16);
+      --bdv-fg: #f2f4f5;
+      --bdv-border: rgba(255, 255, 255, 0.12);
+      --bdv-fill: rgba(255, 69, 0, 0.45);
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      vertical-align: middle;
+      margin-left: 6px;
+      z-index: 20;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      flex-shrink: 0;
+    }
+    .bdv-wrap.bdv-light {
+      --bdv-bg: #e5ebee;
+      --bdv-bg-hover: #dbe4e9;
+      --bdv-fg: #0f1a1c;
+      --bdv-border: rgba(0, 0, 0, 0.10);
+    }
+    .bdv-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 32px;
+      min-width: 68px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--bdv-border);
+      background: var(--bdv-bg);
+      color: var(--bdv-fg);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .bdv-btn:hover { background: var(--bdv-bg-hover); }
+    .bdv-btn.bdv-working { min-width: 132px; cursor: default; }
+    .bdv-btn.bdv-ok { background: #14532d !important; color: #ecfdf5 !important; border-color: rgba(74,222,128,0.55) !important; }
+    .bdv-btn.bdv-err { background: #7f1d1d !important; color: #fef2f2 !important; border-color: rgba(248,113,113,0.55) !important; }
+    .bdv-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--bdv-fill); pointer-events: none; transition: width 0.25s linear; z-index: 0; }
+    .bdv-content { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 5px; width: 100%; justify-content: center; }
+    .bdv-pct { font-size: 11px; font-weight: 700; display: none; }
+    .bdv-btn.bdv-working .bdv-pct { display: inline; }
+    .bdv-btn.bdv-working .bdv-content { justify-content: space-between; }
+    svg { width: 14px; height: 14px; flex-shrink: 0; }
+    .bdv-overlay { position: absolute; margin: 0; z-index: 99999; }
+    .bdv-overlay.bdv-pos-tl { top: 10px; left: 10px; }
+    .bdv-overlay.bdv-pos-tr { top: 10px; right: 10px; }
+    .bdv-overlay.bdv-pos-bl { bottom: 10px; left: 10px; }
+    .bdv-overlay.bdv-pos-br { bottom: 10px; right: 10px; }
+  `;
+
+  const PRESETS = [
+    { id: "mp4_1080", group: "Video (MP4)", label: "MP4 • 1080p (Önerilen)", format: "video", quality: "1080", fps: "best", bitrate: "320K" },
+    { id: "mp4_best", group: "Video (MP4)", label: "MP4 • En İyi (2K/4K dahil)", format: "video", quality: "best", fps: "best", bitrate: "320K" },
+    { id: "mp4_2160", group: "Video (MP4)", label: "MP4 • 4K (2160p)", format: "video", quality: "2160", fps: "best", bitrate: "320K" },
+    { id: "mp4_720", group: "Video (MP4)", label: "MP4 • 720p", format: "video", quality: "720", fps: "best", bitrate: "320K" },
+    { id: "gif_best", group: "GIF", label: "GIF • Orijinal", format: "gif", quality: "best", fps: "best", bitrate: "320K" },
+    { id: "mp3_320", group: "Ses (MP3)", label: "MP3 • 320 kbps", format: "audio", quality: "best", fps: "best", bitrate: "320K" },
+    { id: "mp3_192", group: "Ses (MP3)", label: "MP3 • 192 kbps", format: "audio", quality: "best", fps: "best", bitrate: "192K" },
+  ];
+
+  const GIF_PRESETS = [
+    { id: "gif_best", group: "GIF", label: "GIF • Orijinal", format: "gif", quality: "best", fps: "best", bitrate: "320K" },
+    { id: "gif_480", group: "GIF", label: "GIF • 480p (Küçük)", format: "gif", quality: "480", fps: "best", bitrate: "320K" },
+    { id: "mp4_best", group: "Video (MP4)", label: "MP4 • Video Olarak", format: "video", quality: "best", fps: "best", bitrate: "320K" },
+  ];
+
+  const SUPPORTED_SITE_KEYS = new Set([
+    "youtube",
+    "instagram",
+    "x",
+    "reddit",
+    "rule34",
+    "pornhub",
+    "tiktok",
+  ]);
+
+  const DEFAULT_BTN_CFG = {
+    enabled: true,
+    html5: true,
+    sites: {
+      instagram: true,
+      x: true,
+      reddit: true,
+      rule34: true,
+      pornhub: true,
+      youtube: true,
+      tiktok: true,
+    },
+  };
+
+  function normalizeBtnCfg(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const srcSites = src.sites && typeof src.sites === "object" ? src.sites : {};
+    const sites = {};
+    for (const k of Object.keys(DEFAULT_BTN_CFG.sites)) {
+      sites[k] = srcSites[k] !== false;
+    }
+    return {
+      enabled: src.enabled !== false,
+      html5: src.html5 !== false,
+      sites,
+    };
+  }
+
+  const MIN_W = 160;
+  const MIN_H = 100;
+  const MIN_GIF_W = 140;
+  const MIN_GIF_H = 100;
+
+  let activePresetId = "mp4_1080";
+  let uiCfg = { blur: 10, opacity: 90, bg: "", fg: "auto" };
+  let btnCfg = normalizeBtnCfg(null);
+  let btnCfgLoaded = false;
+  let sitePositions = {};
+  let customOffsets = {};
+  let dragMode = false;
+  let toastTimer = null;
+  let sharedMenu = null;
+  let menuAnchorWrap = null;
+  let menuOpenedAt = 0;
+  let menuOpenedScrollY = 0;
+
+  const videoOverlays = new Map();
+  const redditInjected = new Map();
+  const igFeedIcons = new Map();
+
+  function getSiteKey() {
+    const h = location.hostname.toLowerCase();
+    if (h.includes("youtube.com")) return "youtube";
+    if (h.includes("instagram.com")) return /^\/reels?(\/|$)/.test(location.pathname) ? "instagram_reels" : "instagram";
+    if (h.includes("x.com") || h.includes("twitter.com")) return "x";
+    if (h.includes("reddit.com")) return "reddit";
+    if (h.includes("rule34")) return "rule34";
+    if (h.includes("pornhub.")) return "pornhub";
+    if (h.includes("tiktok.com")) return "tiktok";
+    return "generic";
+  }
+
+  function getToggleSiteKey() {
+    const key = getSiteKey();
+    return key === "instagram_reels" ? "instagram" : key;
+  }
+
+  function isCurrentSiteAllowed() {
+    if (!btnCfg.enabled) return false;
+    const gKey = getToggleSiteKey();
+    if (SUPPORTED_SITE_KEYS.has(gKey)) {
+      return btnCfg.sites[gKey] !== false;
+    }
+    return btnCfg.html5 !== false;
+  }
+
+  function getEffectivePosMode() {
+    return sitePositions[getSiteKey()] || "auto";
+  }
+
+  function ensureShadowStyle(shadowRoot) {
+    if (!shadowRoot || shadowRoot.querySelector('style[data-bdv-sr="1"]')) return;
+    const st = document.createElement("style");
+    st.setAttribute("data-bdv-sr", "1");
+    st.textContent = SHADOW_BTN_CSS;
+    shadowRoot.appendChild(st);
+  }
+
+  function queryAllDeep(root, selector, out = [], seen = new Set()) {
+    if (!root || seen.has(root)) return out;
+    seen.add(root);
+    try {
+      if (root.querySelectorAll) {
+        root.querySelectorAll(selector).forEach((el) => out.push(el));
+      }
+      const children = root.children || [];
+      for (let i = 0; i < children.length; i++) {
+        const el = children[i];
+        const tag = el.tagName;
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "SVG" || tag === "PATH" || tag === "META" || tag === "LINK") continue;
+        if (el.shadowRoot) queryAllDeep(el.shadowRoot, selector, out, seen);
+        if (el.children && el.children.length > 0) queryAllDeep(el, selector, out, seen);
+      }
+    } catch {}
+    return out;
+  }
+
+  function findLowestCommonAncestor(a, b) {
+    if (!a || !b) return null;
+    const ancestors = new Set();
+    let cur = a;
+    while (cur) {
+      ancestors.add(cur);
+      cur = cur.parentElement;
+    }
+    cur = b;
+    while (cur) {
+      if (ancestors.has(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function getIconLabel(el) {
+    if (!el) return "";
+    const aria = el.getAttribute?.("aria-label") || "";
+    if (aria.trim()) return aria.trim();
+    const title = el.querySelector?.("title")?.textContent || "";
+    return title.trim();
+  }
+
+  function hexToLuminance(hex) {
+    const clean = (hex || "").replace("#", "");
+    if (clean.length !== 6) return 0;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function applyCustomStyle(wrap) {
+    if (wrap.classList.contains("bdv-ig-icon") || wrap.classList.contains("bdv-yt-short")) return;
+    wrap.style.setProperty("--bdv-blur", `${Number(uiCfg.blur ?? 10)}px`);
+    wrap.style.setProperty("--bdv-opacity", String(Math.max(0.35, Math.min(1, Number(uiCfg.opacity ?? 90) / 100))));
+    if (uiCfg.bg) {
+      wrap.style.setProperty("--bdv-bg", uiCfg.bg);
+      wrap.style.setProperty("--bdv-bg-hover", uiCfg.bg);
+      const fg = uiCfg.fg === "white" ? "#ffffff" : uiCfg.fg === "black" ? "#09090b" : hexToLuminance(uiCfg.bg) > 155 ? "#09090b" : "#ffffff";
+      wrap.style.setProperty("--bdv-fg", fg);
+    } else {
+      wrap.style.removeProperty("--bdv-bg");
+      wrap.style.removeProperty("--bdv-bg-hover");
+      wrap.style.removeProperty("--bdv-fg");
+    }
+  }
+
+  function refreshAllCustomStyles() {
+    document.querySelectorAll(".bdv-wrap").forEach(applyCustomStyle);
+    redditInjected.forEach((wrap) => applyCustomStyle(wrap));
+  }
+
+  function clearAllOverlays(includeRedditFallback = false) {
+    for (const [el, wrap] of videoOverlays.entries()) {
+      wrap.remove();
+      videoOverlays.delete(el);
+    }
+    const sel = includeRedditFallback ? ".bdv-overlay" : ".bdv-overlay:not(.bdv-reddit-fallback)";
+    document.querySelectorAll(sel).forEach((el) => el.remove());
+  }
+
+  function clearInjectedNonYt() {
+    document.querySelectorAll("[data-bdv-injected]:not(.bdv-yt-main):not(.bdv-yt-short)").forEach((el) => el.remove());
+    document.querySelectorAll(".bdv-rule34-bar").forEach((el) => el.remove());
+    redditInjected.forEach((wrap) => wrap.remove());
+    redditInjected.clear();
+    igFeedIcons.forEach((_info, wrap) => wrap.remove());
+    igFeedIcons.clear();
+    clearAllOverlays(true);
+  }
+
+  function restoreNativeYouTubeDownload() {
+    document.getElementById("bdv-yt-style")?.remove();
+    document.querySelectorAll('[data-bdv-hidden-yt="1"]').forEach((el) => {
+      const prev = el.dataset.bdvPrevDisplay || "";
+      if (prev) el.style.display = prev;
+      else el.style.removeProperty("display");
+      delete el.dataset.bdvHiddenYt;
+      delete el.dataset.bdvPrevDisplay;
+    });
+  }
+
+  function clearAllButtons() {
+    closeMenu();
+    document.querySelectorAll(".bdv-yt-main, .bdv-yt-short").forEach((el) => el.remove());
+    clearInjectedNonYt();
+    clearAllOverlays(true);
+    restoreNativeYouTubeDownload();
+  }
+
+  try {
+    chrome.storage.local.get(["bdv_preset", "bdv_ui_cfg", "bdv_btn_cfg"], (r) => {
+      if (r?.bdv_preset && PRESETS.some((p) => p.id === r.bdv_preset)) activePresetId = r.bdv_preset;
+      if (r?.bdv_ui_cfg) { uiCfg = { ...uiCfg, ...r.bdv_ui_cfg }; refreshAllCustomStyles(); }
+      btnCfg = normalizeBtnCfg(r?.bdv_btn_cfg);
+      btnCfgLoaded = true;
+      scan();
+    });
+    setTimeout(() => {
+      if (!btnCfgLoaded) {
+        btnCfgLoaded = true;
+        scan();
+      }
+    }, 500);
+    chrome.storage.sync.get(["bdv_site_positions", "bdv_custom_offsets"], (r) => {
+      if (r?.bdv_site_positions && typeof r.bdv_site_positions === "object") sitePositions = r.bdv_site_positions;
+      if (r?.bdv_custom_offsets && typeof r.bdv_custom_offsets === "object") customOffsets = r.bdv_custom_offsets;
+      scheduleScan();
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local") {
+        if (changes.bdv_ui_cfg?.newValue) {
+          uiCfg = { ...uiCfg, ...changes.bdv_ui_cfg.newValue };
+          refreshAllCustomStyles();
+        }
+        if (changes.bdv_preset?.newValue && PRESETS.some((p) => p.id === changes.bdv_preset.newValue)) {
+          activePresetId = changes.bdv_preset.newValue;
+        }
+        if (changes.bdv_btn_cfg) {
+          btnCfg = normalizeBtnCfg(changes.bdv_btn_cfg.newValue);
+          btnCfgLoaded = true;
+          if (!isCurrentSiteAllowed()) clearAllButtons();
+          else scan();
+        }
+      }
+      if (area === "sync") {
+        if (changes.bdv_site_positions) {
+          sitePositions = changes.bdv_site_positions.newValue || {};
+          clearInjectedNonYt();
+          scheduleScan();
+        }
+        if (changes.bdv_custom_offsets) {
+          customOffsets = changes.bdv_custom_offsets.newValue || {};
+          clearInjectedNonYt();
+          scheduleScan();
+        }
+      }
+    });
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (!msg?.type) return false;
+      if (msg.type === "BDV_SET_DRAG_MODE") {
+        dragMode = Boolean(msg.enabled);
+        document.documentElement.classList.toggle("bdv-drag-mode", dragMode);
+        showToast(dragMode ? "Elle konumlandırma açık: İndir butonunu sürükleyip bırak." : "Elle konumlandırma kapatıldı.");
+        sendResponse({ ok: true });
+        return true;
+      }
+      if (msg.type === "BDV_RESET_SITE_POS") {
+        const key = msg.siteKey || getSiteKey();
+        delete customOffsets[key];
+        sitePositions[key] = "auto";
+        chrome.storage.sync.set({ bdv_site_positions: sitePositions, bdv_custom_offsets: customOffsets });
+        clearInjectedNonYt();
+        scheduleScan();
+        sendResponse({ ok: true });
+        return true;
+      }
+      if (msg.type === "BDV_GET_SITE_KEY") {
+        sendResponse({ siteKey: getSiteKey() });
+        return true;
+      }
+      return false;
+    });
+  } catch {
+    btnCfgLoaded = true;
+  }
+
+  function detectSiteClass() {
+    const h = location.hostname;
+    if (h.includes("youtube.com")) return "bdv-site-youtube";
+    if (h.includes("x.com") || h.includes("twitter.com")) return "bdv-site-x";
+    if (h.includes("instagram.com")) return "bdv-site-instagram";
+    if (h.includes("tiktok.com")) return "bdv-site-tiktok";
+    if (h.includes("reddit.com")) return "bdv-site-reddit";
+    if (h.includes("pornhub.")) return "bdv-site-pornhub";
+    if (h.includes("rule34")) return "bdv-site-rule34";
+    return "bdv-site-generic";
+  }
+
+  function isLightPage() {
+    const h = location.hostname;
+    if (h.includes("youtube.com")) return !document.documentElement.hasAttribute("dark");
+    if (h.includes("rule34")) return true;
+    try {
+      const bg = getComputedStyle(document.body).backgroundColor;
+      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (m && bg !== "rgba(0, 0, 0, 0)") return (0.2126 * +m[1] + 0.7152 * +m[2] + 0.0722 * +m[3]) > 175;
+    } catch {}
+    return false;
+  }
+
+  function applyThemeClasses(wrap) {
+    wrap.classList.add(detectSiteClass());
+    wrap.classList.toggle("bdv-light", isLightPage());
+    applyCustomStyle(wrap);
+  }
+
+  /* --- 1. YouTube Normal Watch (korundu) --- */
+  function ensureYouTubeStyle() {
+    if (!location.hostname.includes("youtube.com")) return;
+    if (document.getElementById("bdv-yt-style")) return;
+    const st = document.createElement("style");
+    st.id = "bdv-yt-style";
+    st.textContent = `
+      ytd-watch-metadata ytd-download-button-renderer,
+      ytd-watch-metadata #actions button[aria-label="İndir"]:not(.bdv-btn),
+      ytd-watch-metadata #actions button[aria-label="Download"]:not(.bdv-btn),
+      ytd-watch-metadata #actions button[aria-label="Videoyu indir"]:not(.bdv-btn),
+      ytd-watch-metadata #actions button[aria-label="Download video"]:not(.bdv-btn) {
+        display: none !important;
+      }
+      ytd-watch-metadata #actions-inner ytd-menu-renderer #top-level-buttons-computed {
+        display: flex !important;
+        align-items: center !important;
+        flex-wrap: nowrap !important;
+      }
+      .bdv-wrap.bdv-site-youtube.bdv-yt-main {
+        display: inline-flex !important;
+        align-items: center !important;
+        flex-shrink: 0 !important;
+        margin-left: 8px !important;
+        vertical-align: middle !important;
+      }
+      .bdv-wrap.bdv-site-youtube.bdv-yt-main .bdv-btn {
+        height: 40px !important;
+        min-height: 40px !important;
+        padding: 0 20px !important;
+        font-size: 14.5px !important;
+        font-weight: 700 !important;
+        border-radius: 999px !important;
+      }
+      .bdv-wrap.bdv-site-youtube.bdv-yt-main .bdv-content { gap: 8px !important; }
+      .bdv-wrap.bdv-site-youtube.bdv-yt-main .bdv-btn svg { width: 19px !important; height: 19px !important; }
+    `;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  function isNativeDownloadLabel(raw) {
+    const t = (raw || "").replace(/\s+/g, " ").trim().toLocaleLowerCase("tr-TR");
+    return (
+      t === "indir" || t === "download" || t === "videoyu indir" ||
+      t === "download video" || t === "indirildi" || t === "downloaded" || t === "çevrimdışı indir"
+    );
+  }
+
+  function hideNativeYouTubeDownload() {
+    const actionsRoot = document.querySelector("ytd-watch-metadata #actions") || document.querySelector("ytd-watch-metadata");
+    if (!actionsRoot) return;
+    actionsRoot.querySelectorAll("ytd-download-button-renderer").forEach((el) => {
+      if (el.querySelector(".bdv-wrap")) return;
+      if (!el.dataset.bdvHiddenYt) {
+        el.dataset.bdvHiddenYt = "1";
+        el.dataset.bdvPrevDisplay = el.style.display || "";
+      }
+      el.style.setProperty("display", "none", "important");
+    });
+    actionsRoot.querySelectorAll("button").forEach((btn) => {
+      if (btn.classList.contains("bdv-btn") || btn.closest(".bdv-wrap")) return;
+      const aria = btn.getAttribute("aria-label") || "";
+      const txt = btn.textContent || "";
+      if (!isNativeDownloadLabel(aria) && !isNativeDownloadLabel(txt)) return;
+      const hostEl = btn.closest("ytd-download-button-renderer, yt-button-view-model, button-view-model, ytd-button-renderer") || btn;
+      if (hostEl.querySelector(".bdv-wrap")) return;
+      const target = (hostEl !== btn && hostEl.querySelectorAll("button").length > 1) ? btn : hostEl;
+      if (!target.dataset.bdvHiddenYt) {
+        target.dataset.bdvHiddenYt = "1";
+        target.dataset.bdvPrevDisplay = target.style.display || "";
+      }
+      target.style.setProperty("display", "none", "important");
+    });
+  }
+
+  function showToast(text, kind = "info", ms = 3800) {
+    let el = document.getElementById("bdv-toast");
+    if (!el) { el = document.createElement("div"); el.id = "bdv-toast"; document.body.appendChild(el); }
+    el.className = `bdv-toast ${kind}`;
+    el.textContent = text;
+    el.style.display = "block";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.style.display = "none"; }, ms);
+  }
+
+  function closeMenu() {
+    if (sharedMenu) sharedMenu.classList.remove("open");
+    if (menuAnchorWrap) { menuAnchorWrap.classList.remove("bdv-active"); menuAnchorWrap = null; }
+  }
+
+  function stopBubble(e) {
+    e.stopPropagation();
+  }
+
+  function openMenuFor(wrap, btn, getUrl, startDownloadFn, isGif = false) {
+    if (sharedMenu && sharedMenu.classList.contains("open") && menuAnchorWrap === wrap) { closeMenu(); return; }
+    if (!sharedMenu) {
+      sharedMenu = document.createElement("div");
+      sharedMenu.className = "bdv-menu";
+      ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((ev) => {
+        sharedMenu.addEventListener(ev, stopBubble);
+      });
+      document.body.appendChild(sharedMenu);
+    }
+    sharedMenu.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "bdv-menu-head";
+    head.innerHTML = isGif ? "<span>Bazen De Video</span><span>GIF Seç</span>" : "<span>Bazen De Video</span><span>Format Seç</span>";
+    sharedMenu.appendChild(head);
+
+    const list = isGif ? GIF_PRESETS : PRESETS;
+    let lastGroup = "";
+    list.forEach((p) => {
+      if (p.group !== lastGroup) {
+        if (lastGroup) {
+          const sep = document.createElement("div");
+          sep.style.cssText = "height:1px;background:rgba(255,255,255,0.12);margin:4px 6px;";
+          sharedMenu.appendChild(sep);
+        }
+        const gLabel = document.createElement("div");
+        gLabel.textContent = p.group;
+        gLabel.style.cssText = "font-size:10px;font-weight:700;opacity:0.65;padding:4px 10px 2px;letter-spacing:0.04em;text-transform:uppercase;pointer-events:none;user-select:none;";
+        sharedMenu.appendChild(gLabel);
+        lastGroup = p.group;
+      }
+      const item = document.createElement("button");
+      item.type = "button";
+      item.textContent = p.label;
+      if (p.id === activePresetId) item.classList.add("selected");
+      ["pointerdown", "mousedown"].forEach((ev) => item.addEventListener(ev, stopBubble));
+      item.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activePresetId = p.id;
+        try { chrome.storage.local.set({ bdv_preset: p.id }); } catch {}
+        closeMenu();
+        const targetUrl = getUrl();
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+          showToast("Medya linki bulunamadı.", "err");
+          console.warn("[BDV] Geçersiz medya URL:", targetUrl);
+          return;
+        }
+        startDownloadFn(targetUrl, p);
+      });
+      sharedMenu.appendChild(item);
+    });
+
+    menuAnchorWrap = wrap;
+    menuOpenedAt = Date.now();
+    menuOpenedScrollY = window.scrollY;
+    wrap.classList.add("bdv-active");
+    sharedMenu.classList.add("open");
+
+    const r = btn.getBoundingClientRect();
+    const mw = 225, mh = sharedMenu.offsetHeight || 320;
+    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+    let left = r.right - mw;
+    if (left < 10) left = Math.max(10, r.left);
+    if (left + mw > vw - 10) left = vw - mw - 10;
+    let top = r.bottom + 8;
+    if (top + mh > vh - 10) top = Math.max(10, r.top - mh - 8);
+    sharedMenu.style.left = `${Math.round(left)}px`; sharedMenu.style.top = `${Math.round(top)}px`;
+  }
+
+  document.addEventListener("click", (e) => {
+    const path = e.composedPath ? e.composedPath() : [];
+    const insideBdv = path.some(
+      (n) => n?.classList?.contains?.("bdv-wrap") || n?.classList?.contains?.("bdv-menu")
+    );
+    if (!insideBdv) closeMenu();
+  });
+
+  function enableDragOnOverlay(wrap, anchor) {
+    let dragging = false;
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+    wrap.addEventListener("pointerdown", (e) => {
+      if (!dragMode) return;
+      e.preventDefault(); e.stopPropagation();
+      dragging = true;
+      wrap.setPointerCapture?.(e.pointerId);
+      const wr = wrap.getBoundingClientRect();
+      const ar = anchor.getBoundingClientRect();
+      startX = e.clientX; startY = e.clientY;
+      origLeft = wr.left - ar.left; origTop = wr.top - ar.top;
+    });
+
+    wrap.addEventListener("pointermove", (e) => {
+      if (!dragging || !dragMode) return;
+      e.preventDefault();
+      const ar = anchor.getBoundingClientRect();
+      const nextLeft = Math.max(0, Math.min(ar.width - wrap.offsetWidth, origLeft + (e.clientX - startX)));
+      const nextTop = Math.max(0, Math.min(ar.height - wrap.offsetHeight, origTop + (e.clientY - startY)));
+      wrap.classList.remove("bdv-pos-tl", "bdv-pos-tr", "bdv-pos-bl", "bdv-pos-br");
+      wrap.style.left = `${nextLeft}px`; wrap.style.top = `${nextTop}px`;
+      wrap.style.right = "auto";
+      wrap.style.bottom = "auto";
+    });
+
+    wrap.addEventListener("pointerup", () => {
+      if (!dragging) return;
+      dragging = false;
+      const ar = anchor.getBoundingClientRect();
+      if (ar.width > 0 && ar.height > 0) {
+        const key = getSiteKey();
+        const leftPct = Math.max(0, Math.min(95, (parseFloat(wrap.style.left || "0") / ar.width) * 100));
+        const topPct = Math.max(0, Math.min(95, (parseFloat(wrap.style.top || "0") / ar.height) * 100));
+        customOffsets[key] = { leftPct, topPct };
+        chrome.storage.sync.set({ bdv_custom_offsets: customOffsets });
+        showToast("Konum kaydedildi.", "ok", 2200);
+      }
+    });
+  }
+
+  function createButton(getUrl, { compact = false, overlay = false, isGif = false, ytMain = false, ytShort = false, iconOnly = false, extraClass = "", posCorner = "tl" } = {}) {
+    const wrap = document.createElement("div");
+    wrap.className =
+      "bdv-wrap" +
+      (compact ? " bdv-compact" : "") +
+      (overlay ? ` bdv-overlay bdv-pos-${posCorner}` : "") +
+      (ytMain ? " bdv-yt-main" : "") +
+      (ytShort ? " bdv-yt-short" : "") +
+      (iconOnly ? " bdv-ig-icon" : "") +
+      (extraClass ? ` ${extraClass}` : ""); wrap.dataset.bdvInjected = "1"; applyThemeClasses(wrap);  const btn = document.createElement("button"); btn.type = "button"; btn.className = "bdv-btn"; btn.setAttribute("aria-label", isGif ? "GIF indir" : "İndir"); btn.title = isGif ? "Bazen De Video — GIF olarak indir" : "Bazen De Video — Format seçip indir";  const bar = document.createElement("span"); bar.className = "bdv-bar";  const content = document.createElement("span"); content.className = "bdv-content"; content.innerHTML = `${DL_ICON}<span class="bdv-lbl">İndir</span><span class="bdv-pct">0%</span>`;
+
+    const lbl = content.querySelector(".bdv-lbl");
+    const pctEl = content.querySelector(".bdv-pct");
+
+    btn.appendChild(bar);
+    btn.appendChild(content);
+    wrap.appendChild(btn);
+
+    let shortCap = null;
+    if (ytShort) {
+      shortCap = document.createElement("span");
+      shortCap.className = "bdv-short-cap";
+      shortCap.textContent = "İndir";
+      shortCap.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.click();
+      });
+      wrap.appendChild(shortCap);
+    }
+
+    let pollTimer = null, resetTimer = null, busy = false, activeFormat = "video";
+
+    btn.addEventListener("mouseenter", () => { if (!busy && isGif && !iconOnly && !ytShort) lbl.textContent = "GIF İndir"; });
+    btn.addEventListener("mouseleave", () => { if (!busy && isGif && !iconOnly && !ytShort) lbl.textContent = "İndir"; });
+
+    function resetBtn() {
+      clearInterval(pollTimer); clearTimeout(resetTimer);
+      busy = false;
+      btn.classList.remove("bdv-working", "bdv-ok", "bdv-err");
+      wrap.classList.remove("bdv-active");
+      bar.style.width = "0%"; lbl.textContent = "İndir"; pctEl.textContent = "0%";
+      if (shortCap) shortCap.textContent = "İndir";
+    }
+
+    function setWorking(text, pct) {
+      btn.classList.remove("bdv-ok", "bdv-err");
+      btn.classList.add("bdv-working");
+      wrap.classList.add("bdv-active");
+      const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+      bar.style.width = `${safePct}%`; lbl.textContent = text; pctEl.textContent = `${safePct.toFixed(0)}\%`; if (shortCap) shortCap.textContent = text === "Başlatılıyor" ? "Bekle" : text === "Birleştiriliyor" ? "Birleş." : text === "GIF yapılıyor" ? "GIF" : text === "MP3 yapılıyor" ? "MP3" : "İniyor"; }  function setFinished(ok, text) { clearInterval(pollTimer); busy = false; btn.classList.remove("bdv-working"); btn.classList.toggle("bdv-ok", ok); btn.classList.toggle("bdv-err", !ok); bar.style.width = ok ? "100\%" : "0\%"; lbl.textContent = (iconOnly \vert{}\vert{} ytShort) ? (ok ? "✓" : "!") : text; if (shortCap) shortCap.textContent = ok ? "İndi" : "Hata"; resetTimer = setTimeout(resetBtn, ok ? 3200 : 4000); }  function startPolling() { clearInterval(pollTimer); let ticks = 0, offlineHits = 0; pollTimer = setInterval(() => { ticks += 1; if (ticks > 360) { resetBtn(); return; } chrome.runtime.sendMessage({ type: "STATUS" }, (res) => { if (chrome.runtime.lastError \vert{}\vert{} !res?.online \vert{}\vert{} !res.data) { offlineHits += 1; if (offlineHits >= 4) resetBtn(); return; } offlineHits = 0; const s = res.data; if (s.active) { const pct = Number(s.percent \vert{}\vert{} 0); const stage = s.stage?.includes("birleştir") ? "Birleştiriliyor" : s.stage?.includes("GIF") ? "GIF yapılıyor" : s.stage?.includes("dönüştür") ? "MP3 yapılıyor" : "İndiriliyor"; setWorking(stage, pct); } else if (s.last_ok) { const doneText = activeFormat === "audio" ? "✓ Ses İndi" : activeFormat === "gif" ? "✓ GIF İndi" : "✓ Video İndi"; setFinished(true, doneText); showToast(s.last_msg \vert{}\vert{} "İndirme tamamlandı!", "ok"); } else if (s.last_error) { setFinished(false, "Hata"); showToast(s.last_error, "err", 5000); } }); }, 600); }  function startDownload(targetUrl, preset) { clearTimeout(resetTimer); busy = true; activeFormat = preset.format === "audio" ? "audio" : preset.format === "gif" ? "gif" : "video"; setWorking("Başlatılıyor", 2); const payload = { url: targetUrl, format: activeFormat, quality: preset.quality, fps: preset.fps, bitrate: preset.bitrate, source: "video_button", }; console.info("[BDV] İndirme isteği:", payload); chrome.runtime.sendMessage({ type: "DOWNLOAD", payload }, (res) => { if (chrome.runtime.lastError) { console.warn("[BDV] runtime error:", chrome.runtime.lastError.message); setFinished(false, "Yenile"); showToast("Eklentiyi chrome://extensions sayfasından yenile.", "err"); return; } if (res?.ok) { setWorking("İndiriliyor", 5); startPolling(); } else { console.warn("[BDV] İndirme reddedildi:", res); setFinished(false, res?.offline ? "Kapalı" : "Hata"); showToast( res?.offline ? "Bazen De Video uygulaması kapalı. Açıp tekrar dene." : res?.error \vert{}\vert{} "İndirme başlatılamadı.", "err", 5200 ); } }); }  ["pointerdown", "mousedown", "pointerup", "mouseup"].forEach((ev) => { btn.addEventListener(ev, (e) => { if (!dragMode) stopBubble(e); }); }); btn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); if (dragMode \vert{}\vert{} busy) return; openMenuFor(wrap, btn, getUrl, startDownload, isGif); });  return wrap; }  function cleanXStatusUrl(raw) { if (!raw \vert{}\vert{} !/^https?:\/\//i.test(raw)) return ""; try { const u = new URL(raw); u.pathname = u.pathname.replace(/\/(photo\vert{}video)\/\d+.*$/i, "").replace(/\/analytics.*$/i, ""); u.search = ""; u.hash = ""; return u.toString(); } catch { return raw.split("/photo/")[0].split("/video/")[0].split("?")[0]; } }  /* Instagram link doğrulama: /reels/audio/, /reels/videos/ ve çıplak /reels/ adreslerini eler, /reel/KOD/ biçimine çevirir */ function extractIgShortcodeUrl(rawUrl) { if (!rawUrl \vert{}\vert{} !/^https?:\/\//i.test(rawUrl)) return ""; try { const u = new URL(rawUrl, location.origin); if (!/(^\vert{}\.)instagram\.com$/i.test(u.hostname)) return ""; const p = u.pathname; if (/^\/reels\/(audio\vert{}videos\vert{}effects\vert{}trending\vert{}saved)\b/i.test(p) \vert{}\vert{} /^\/reels?\/?$/i.test(p)) return ""; const m = p.match(/^\/(?:[^/]+\/)?(reel\vert{}reels\vert{}p)\/([A-Za-z0-9_-]{5,})(?:\/\vert{}$)/i); if (!m) return ""; const code = m[2]; if (/^(audio\vert{}videos\vert{}effects\vert{}trending\vert{}saved)$/i.test(code)) return ""; const kind = m[1].toLowerCase() === "p" ? "p" : "reel"; return `https://www.instagram.com/${kind}/${code}/`; } catch { return ""; } }  function findBestIgShortcodeInScope(scope, refEl) { if (!scope \vert{}\vert{} scope === document.body \vert{}\vert{} scope === document.documentElement) return ""; const rr = refEl?.getBoundingClientRect?.() \vert{}\vert{} { top: 0, height: 0 }; const refMidY = rr.top + rr.height / 2; const byUrl = new Map();  scope.querySelectorAll("a[href]").forEach((a) => { const normalized = extractIgShortcodeUrl(a.href); if (!normalized) return; const hasTime = Boolean(a.querySelector("time")); const ar = a.getBoundingClientRect(); const dist = rr.height > 0 && ar.height > 0 ? Math.abs((ar.top + ar.height / 2) - refMidY) : 99999; const prev = byUrl.get(normalized); if (!prev) { byUrl.set(normalized, { url: normalized, hasTime, dist }); } else { prev.hasTime = prev.hasTime \vert{}\vert{} hasTime; prev.dist = Math.min(prev.dist, dist); } });  if (byUrl.size === 0) return ""; const items = Array.from(byUrl.values()); if (items.length === 1) return items[0].url; items.sort((a, b) => (Number(b.hasTime) - Number(a.hasTime)) \vert{}\vert{} (a.dist - b.dist)); return items[0].url; }  function isGifMedia(el) { if (!el) return false; if (el.tagName === "IMG") return /\.gif(\?\vert{}$)/i.test(el.currentSrc \vert{}\vert{} el.src \vert{}\vert{} ""); if (el.tagName === "VIDEO") { const src = (el.currentSrc \vert{}\vert{} el.src \vert{}\vert{} "").toLowerCase(); const host = location.hostname.toLowerCase(); if (/\.gifv?(\?\vert{}$)\vert{}tweet_video\vert{}giphy\vert{}tenor/.test(src)) return true; if (host.includes("giphy.") \vert{}\vert{} host.includes("tenor.")) return true; if (host.includes("x.com") \vert{}\vert{} host.includes("twitter.com")) { const photoBox = el.closest('[data-testid="tweetPhoto"]'); if (photoBox && Array.from(photoBox.querySelectorAll("span")).some((s) => s.textContent?.trim() === "GIF")) { return true; } return false; } } return false; }  function isAudioOnlySrc(url) { const lower = url.toLowerCase(); return /mime=audio\vert{}audio_only\vert{}\/audio\//i.test(lower) \vert{}\vert{} /[?&]itag=(139\vert{}140\vert{}141\vert{}249\vert{}250\vert{}251)(&\vert{}$)/i.test(lower) \vert{}\vert{} /\.(m4a\vert{}mp3\vert{}opus\vert{}ogg\vert{}aac)(\?\vert{}$)/i.test(lower); }  function directMediaSrc(el) { if (!el) return null; if (el.tagName === "IMG") { const s = el.currentSrc \vert{}\vert{} el.src; return s && /^https?:\/\//i.test(s) ? s : null; } const candidates = [el.currentSrc, el.src]; el.querySelectorAll("source").forEach((s) => candidates.push(s.src)); for (const c of candidates) { if (!c \vert{}\vert{} c.startsWith("blob:") \vert{}\vert{} c.startsWith("data:")) continue; if (isAudioOnlySrc(c)) continue; if (/^https?:\/\//i.test(c) && /\.(mp4\vert{}webm\vert{}m3u8\vert{}mov\vert{}gif)(\?\vert{}$)/i.test(c)) return c; } return null; }  function resolveRule34Url(media) { const origLink = Array.from(document.querySelectorAll("a")).find( (a) => /^\s*original\s+image\s*$/i.test(a.textContent \vert{}\vert{} "") && /^https?:\/\//i.test(a.href \vert{}\vert{} "") ); if (origLink?.href) return origLink.href; return directMediaSrc(media) \vert{}\vert{} location.href; }  function resolveVideoUrl(video, extraCard = null) { const host = location.hostname; if (host.includes("youtube.com")) { if (location.pathname.startsWith("/shorts/") \vert{}\vert{} location.pathname.startsWith("/watch")) return location.href.split("?")[0] + (location.pathname.startsWith("/watch") ? location.search : ""); const card = video.closest("ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer"); return card?.querySelector('a#thumbnail[href*="/watch"], a[href*="/shorts/"]')?.href \vert{}\vert{} location.href; } if (host.includes("x.com") \vert{}\vert{} host.includes("twitter.com")) { const article = video.closest('article[data-testid="tweet"]'); if (article) { const timeLinks = Array.from(article.querySelectorAll("a time")) .map((t) => t.closest("a")) .filter((a) => a && a.href && !a.closest('[data-testid="quoteTweet"]')); if (timeLinks[0]?.href) return cleanXStatusUrl(timeLinks[0].href); const anyStatus = Array.from(article.querySelectorAll('a[href*="/status/"]')).find( (a) => !a.closest('[data-testid="quoteTweet"]') ); if (anyStatus?.href) return cleanXStatusUrl(anyStatus.href); } if (location.pathname.includes("/status/")) return cleanXStatusUrl(location.href); return directMediaSrc(video) \vert{}\vert{} ""; } if (host.includes("reddit.com")) { const post = video.closest?.("shreddit-post"); const pl = post?.getAttribute("permalink"); return pl ? `https://www.reddit.com${pl}` : directMediaSrc(video) || location.href;
+    }
+    if (host.includes("instagram.com")) {
+      const locShort = extractIgShortcodeUrl(location.href);
+      const card = extraCard || video.closest("article, div[role='dialog']");
+      const inValidScope = card && card !== document.body && card !== document.documentElement;
+
+      if (inValidScope && card.tagName === "ARTICLE") {
+        const scoped = findBestIgShortcodeInScope(card, video);
+        if (scoped) return scoped;
+      }
+      if (locShort) return locShort;
+      if (inValidScope) {
+        const scoped = findBestIgShortcodeInScope(card, video);
+        if (scoped) return scoped;
+      }
+      return directMediaSrc(video) || "";
+    }
+    if (host.includes("rule34")) return resolveRule34Url(video);
+    if (host.includes("pornhub.")) return location.href;
+    return directMediaSrc(video) || location.href;
+  }
+
+  /* --- 1. YouTube Normal Watch (korundu) --- */
+  function getYouTubeTargetBar() {
+    const candidates = [
+      document.querySelector("ytd-watch-metadata #actions-inner ytd-menu-renderer #top-level-buttons-computed"),
+      document.querySelector("ytd-watch-metadata #top-level-buttons-computed"),
+      document.querySelector("#actions #top-level-buttons-computed"),
+      document.querySelector("ytd-watch-metadata #actions-inner"),
+    ];
+    return candidates.find((el) => el && el.offsetParent !== null) || candidates.find(Boolean) || null;
+  }
+
+  function injectYouTubeBar() {
+    if (!location.pathname.startsWith("/watch")) {
+      document.querySelectorAll(".bdv-yt-main").forEach((el) => el.remove());
+      restoreNativeYouTubeDownload();
+      return;
+    }
+    ensureYouTubeStyle();
+    hideNativeYouTubeDownload();
+    document.querySelectorAll("ytd-watch-metadata [data-bdv-injected]:not(.bdv-yt-main)").forEach((el) => el.remove());
+    const bar = getYouTubeTargetBar();
+    if (!bar) return;
+    const existing = Array.from(document.querySelectorAll(".bdv-yt-main"));
+    if (existing.length > 0) {
+      const primary = existing[0];
+      existing.slice(1).forEach((el) => el.remove());
+      if (primary.parentElement !== bar) bar.appendChild(primary);
+      return;
+    }
+    bar.appendChild(createButton(() => location.href, { ytMain: true }));
+  }
+
+  /* --- 1b. YouTube Shorts --- */
+  function getShortsActionContainer(reel) {
+    const candidates = [
+      reel.querySelector("reel-action-bar-view-model #button-bar"),
+      reel.querySelector("reel-action-bar-view-model"),
+      reel.querySelector("ytd-reel-player-overlay-renderer #actions"),
+      reel.querySelector("#actions"),
+    ];
+    return candidates.find((el) => el && el.offsetParent !== null) || candidates.find(Boolean) || null;
+  }
+
+  function injectYouTubeShortsBar() {
+    const reels = Array.from(document.querySelectorAll("ytd-reel-video-renderer"));
+    if (reels.length === 0) {
+      const activeActions = document.querySelector("ytd-shorts reel-action-bar-view-model, ytd-shorts #actions");
+      if (!activeActions) return false;
+      if (activeActions.querySelector(".bdv-yt-short")) return true;
+      activeActions.appendChild(createButton(() => location.href.split("?")[0], { ytShort: true }));
+      return true;
+    }
+
+    let injectedAny = false;
+    reels.forEach((reel) => {
+      const actions = getShortsActionContainer(reel);
+      if (!actions) return;
+      if (actions.querySelector(".bdv-yt-short")) {
+        injectedAny = true;
+        return;
+      }
+
+      const getShortUrl = () => {
+        const link = reel.querySelector('a[href*="/shorts/"]')?.href;
+        if (link && /^https?:\/\//i.test(link)) return link.split("?")[0];
+        return location.href.split("?")[0];
+      };
+
+      const wrap = createButton(getShortUrl, { ytShort: true });
+
+      const shareBtn =
+        actions.querySelector("#share-button") ||
+        Array.from(actions.querySelectorAll("button[aria-label], [aria-label]")).find((el) =>
+          /^(paylaş|share|bu videoyu paylaş|share this video)$/i.test((el.getAttribute("aria-label") || "").trim())
+        );
+
+      if (shareBtn) {
+        let slot = shareBtn;
+        while (slot && slot.parentElement && slot.parentElement !== actions) {
+          slot = slot.parentElement;
+        }
+        if (slot && slot.parentElement === actions) {
+          actions.insertBefore(wrap, slot.nextSibling);
+          injectedAny = true;
+          return;
+        }
+      }
+
+      const menuBtn = actions.querySelector("#menu-button, ytd-menu-renderer");
+      if (menuBtn && menuBtn.parentElement === actions) {
+        actions.insertBefore(wrap, menuBtn);
+      } else {
+        actions.appendChild(wrap);
+      }
+      injectedAny = true;
+    });
+    return injectedAny;
+  }
+
+  /* --- Instagram yardımcıları --- */
+  function findIgActionControls(root, pattern, { onlySvg = false } = {}) {
+    const out = [];
+    const seen = new Set();
+    const list = onlySvg
+      ? root.querySelectorAll("svg")
+      : root.querySelectorAll("svg, div[role='button'], button");
+    list.forEach((el) => {
+      const lbl = getIconLabel(el);
+      if (!lbl || !pattern.test(lbl)) return;
+      const ctrl = el.closest('div[role="button"], button') || el;
+      if (seen.has(ctrl)) return;
+      const r = (ctrl.querySelector?.("svg") || ctrl).getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return;
+      seen.add(ctrl);
+      out.push(ctrl);
+    });
+    return out;
+  }
+
+  function findIgSaveControls(root) {
+    let saves = findIgActionControls(root, /kaydet|save|bookmark|koleksiyon/i).filter((el) => {
+      const lbl = getIconLabel(el.querySelector?.("svg") || el);
+      return !/taslak|draft|ayar|setting|kaydedildi.*profil/i.test(lbl);
+    });
+    if (saves.length === 0) {
+      saves = findIgActionControls(root, /^(kaldır|remove|kaydedilenlerden kaldır)$/i, { onlySvg: true });
+    }
+    return saves;
+  }
+
+  function findIgShareControls(root) {
+    return findIgActionControls(root, /paylaş|share|gönderiyi paylaş|share post|direct|gönder/i);
+  }
+
+  function positionIgFeedIcon(wrap, row, saveBtn) {
+    const saveSvg = saveBtn.querySelector?.("svg") || saveBtn;
+    const rr = row.getBoundingClientRect();
+    const sr = saveSvg.getBoundingClientRect();
+    if (rr.width === 0 || sr.width === 0) return;
+    const gap = 14;
+    const rightPx = Math.max(0, rr.right - sr.left + gap);
+    const centerY = (sr.top + sr.height / 2) - rr.top;
+    wrap.style.position = "absolute";
+    wrap.style.right = `${Math.round(rightPx)}px`; wrap.style.left = "auto"; wrap.style.top = `${Math.round(centerY)}px`;
+    wrap.style.bottom = "auto";
+    wrap.style.transform = "translateY(-50%)";
+    wrap.style.margin = "0";
+  }
+
+  function refreshIgFeedIcons() {
+    for (const [wrap, info] of igFeedIcons.entries()) {
+      if (!wrap.isConnected || !info.saveBtn.isConnected || !info.row.isConnected) {
+        wrap.remove();
+        igFeedIcons.delete(wrap);
+      } else {
+        positionIgFeedIcon(wrap, info.row, info.saveBtn);
+      }
+    }
+  }
+
+  /* --- 2. Instagram Akışı --- */
+  function injectInstagramFeedBar() {
+    refreshIgFeedIcons();
+    let injectedAny = false;
+    const scopes = Array.from(document.querySelectorAll("article"));
+    document.querySelectorAll('div[role="dialog"]').forEach((d) => {
+      if (d.querySelector('video, img[src*=".gif"]') && findIgSaveControls(d).length > 0) scopes.push(d);
+    });
+    if (scopes.length === 0 && /^\/p\/[^/]+/.test(location.pathname)) {
+      const main = document.querySelector("main");
+      if (main) scopes.push(main);
+    }
+
+    scopes.forEach((scope) => {
+      if (scope.querySelector(".bdv-ig-feed")) { injectedAny = true; return; }
+      const media = scope.querySelector('video, img[src*=".gif"]');
+      if (!media) return;
+      const mr = media.getBoundingClientRect();
+
+      let saveBtns = findIgSaveControls(scope);
+      const belowSaves = saveBtns.filter((b) => b.getBoundingClientRect().top >= mr.bottom - 35);
+      const saveBtn = belowSaves[0] || saveBtns[0];
+      if (!saveBtn) return;
+
+      const sr = saveBtn.getBoundingClientRect();
+      const otherControls = findIgActionControls(scope, /beğen|like|yorum|comment|paylaş|share|yeniden|repost/i)
+        .filter((b) => Math.abs(b.getBoundingClientRect().top - sr.top) < 40 && b.getBoundingClientRect().left < sr.left);
+
+      const row = (otherControls[0] && findLowestCommonAncestor(otherControls[0], saveBtn)) || saveBtn.parentElement;
+      if (!row || row === document.body) return;
+
+      const rowCs = getComputedStyle(row);
+      if (rowCs.position === "static") row.style.position = "relative";
+      if (rowCs.overflow === "hidden") row.style.overflow = "visible";
+
+      const wrap = createButton(() => resolveVideoUrl(media, scope), {
+        isGif: isGifMedia(media),
+        iconOnly: true,
+        extraClass: "bdv-ig-feed",
+      });
+      row.appendChild(wrap);
+      igFeedIcons.set(wrap, { row, saveBtn });
+      positionIgFeedIcon(wrap, row, saveBtn);
+      injectedAny = true;
+    });
+    return injectedAny;
+  }
+
+  /* --- 3. Instagram Reels --- */
+  function injectInstagramReelsBar() {
+    const videos = Array.from(document.querySelectorAll("video"));
+    const allSaves = findIgSaveControls(document);
+    const allShares = findIgShareControls(document);
+    let injectedAny = false;
+
+    videos.forEach((video) => {
+      const vr = video.getBoundingClientRect();
+      if (vr.width < 150 || vr.height < 180) return;
+
+      let saveBtn = allSaves.find((b) => {
+        const br = b.getBoundingClientRect();
+        return br.left >= vr.right - 80 && br.left <= vr.right + 180 && br.top >= vr.top - 60 && br.bottom <= vr.bottom + 100;
+      });
+      if (!saveBtn) {
+        saveBtn = allSaves.find((b) => {
+          const br = b.getBoundingClientRect();
+          return br.left >= vr.left + vr.width * 0.6 && br.left <= vr.right + 180 && br.top >= vr.top - 60 && br.bottom <= vr.bottom + 100;
+        });
+      }
+      if (!saveBtn) return;
+
+      const sr = saveBtn.getBoundingClientRect();
+      const shareBtn = allShares
+        .filter((b) => {
+          const br = b.getBoundingClientRect();
+          return Math.abs(br.left - sr.left) < 44 && br.top < sr.top && (sr.top - br.bottom) < 200;
+        })
+        .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+
+      let col = shareBtn ? findLowestCommonAncestor(shareBtn, saveBtn) : null;
+      if (!col || col === document.body) {
+        let cur = saveBtn.parentElement;
+        for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+          const cs = getComputedStyle(cur);
+          if (cs.display.includes("flex") && cs.flexDirection.startsWith("column") && cur.children.length >= 3) {
+            col = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (!col || col === document.body) return;
+
+      if (col.querySelector(".bdv-ig-reel")) {
+        const oldOv = videoOverlays.get(video);
+        if (oldOv) { oldOv.remove(); videoOverlays.delete(video); }
+        injectedAny = true;
+        return;
+      }
+
+      let slot = saveBtn;
+      while (slot && slot.parentElement && slot.parentElement !== col) {
+        slot = slot.parentElement;
+      }
+      if (!slot || slot.parentElement !== col) return;
+
+      const card = findLowestCommonAncestor(video, col);
+      const wrap = createButton(() => resolveVideoUrl(video, card), {
+        isGif: isGifMedia(video),
+        iconOnly: true,
+        extraClass: "bdv-ig-reel",
+      });
+
+      const gap = parseFloat(getComputedStyle(col).rowGap || getComputedStyle(col).gap || "0");
+      wrap.style.margin = gap >= 10 ? "0" : "6px 0";
+
+      col.insertBefore(wrap, slot);
+
+      const oldOv = videoOverlays.get(video);
+      if (oldOv) { oldOv.remove(); videoOverlays.delete(video); }
+      injectedAny = true;
+    });
+
+    if (!injectedAny) {
+      injectedAny = Array.from(document.querySelectorAll(".bdv-ig-reel")).some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < (window.innerHeight || 1000);
+      });
+    }
+    return injectedAny;
+  }
+
+  /* --- 4. X (Twitter) --- */
+  function injectXBar() {
+    let injectedAny = false;
+    document.querySelectorAll('article[data-testid="tweet"]').forEach((article) => {
+      if (article.querySelector("[data-bdv-injected]")) { injectedAny = true; return; }
+      const media = article.querySelector("video, [data-testid='videoPlayer']");
+      if (!media) return;
+      const group = article.querySelector('[role="group"]');
+      if (!group) return;
+      const getTweetUrl = () => {
+        const timeLinks = Array.from(article.querySelectorAll("a time"))
+          .map((t) => t.closest("a"))
+          .filter((a) => a && a.href && !a.closest('[data-testid="quoteTweet"]'));
+        if (timeLinks[0]?.href) return cleanXStatusUrl(timeLinks[0].href);
+        const anyStatus = Array.from(article.querySelectorAll('a[href*="/status/"]')).find(
+          (a) => !a.closest('[data-testid="quoteTweet"]')
+        );
+        return cleanXStatusUrl(anyStatus?.href || (location.pathname.includes("/status/") ? location.href : ""));
+      };
+      group.appendChild(createButton(getTweetUrl, { compact: true, isGif: isGifMedia(article.querySelector("video")) }));
+      injectedAny = true;
+    });
+    return injectedAny;
+  }
+
+  /* --- 5. Reddit --- */
+  function findRedditShareInPost(post) {
+    const candidates = queryAllDeep(
+      post,
+      'shreddit-post-share-button, [slot="share-button"], button[aria-label*="share" i], button[aria-label*="paylaş" i], button'
+    );
+    return candidates.find((el) => {
+      const tag = el.tagName;
+      if (tag === "SHREDDIT-POST-SHARE-BUTTON" || el.getAttribute("slot") === "share-button") return true;
+      const lbl = (el.getAttribute("aria-label") || el.textContent || "").trim();
+      return /^(share|paylaş)$/i.test(lbl);
+    }) || null;
+  }
+
+  function injectRedditBar() {
+    for (const [post, wrap] of redditInjected.entries()) {
+      if (!post.isConnected || !wrap.isConnected) {
+        wrap.remove();
+        redditInjected.delete(post);
+      }
+    }
+
+    let injectedAny = false;
+    const posts = document.querySelectorAll("shreddit-post");
+    posts.forEach((post) => {
+      if (redditInjected.has(post) && redditInjected.get(post)?.isConnected) {
+        injectedAny = true;
+        return;
+      }
+      const postType = (post.getAttribute("post-type") || "").toLowerCase();
+      const contentHref = (post.getAttribute("content-href") || "").toLowerCase();
+      const mediaList = queryAllDeep(post, "video, shreddit-player, shreddit-player-2, img[src*='.gif']");
+      const hasMedia =
+        postType === "video" ||
+        postType === "gif" ||
+        /v\.redd\.it|\.gif(\?|$)|\.mp4(\?|$)|redgifs|gfycat/i.test(contentHref) ||
+        mediaList.some((m) => m.tagName !== "IMG" || /\.gif(\?|$)/i.test(m.currentSrc || m.src || ""));
+      if (!hasMedia) return;
+
+      const permalink = post.getAttribute("permalink");
+      const getPostUrl = () => (permalink ? `https://www.reddit.com${permalink}` : location.href); const isGif = postType === "gif" \vert{}\vert{} /\.gif(\?\vert{}$)/i.test(contentHref);  const shareEl = findRedditShareInPost(post); const bar = shareEl?.parentElement \vert{}\vert{} queryAllDeep(post, '[slot="action-bar"], .action-bar, [data-testid="action-row"]')[0];  if (bar) { const rootNode = bar.getRootNode(); if (rootNode instanceof ShadowRoot) ensureShadowStyle(rootNode); const wrap = createButton(getPostUrl, { compact: true, isGif }); if (shareEl && shareEl.parentElement === bar) { bar.insertBefore(wrap, shareEl.nextSibling); } else { bar.appendChild(wrap); } redditInjected.set(post, wrap); injectedAny = true; } else if (mediaList[0]) { const target = mediaList[0]; const anchor = target.parentElement \vert{}\vert{} post; const rootNode = anchor.getRootNode(); if (rootNode instanceof ShadowRoot) ensureShadowStyle(rootNode); if (getComputedStyle(anchor).position === "static") anchor.style.position = "relative"; const wrap = createButton(getPostUrl, { compact: true, overlay: true, isGif, posCorner: "tl", extraClass: "bdv-reddit-fallback" }); anchor.appendChild(wrap); redditInjected.set(post, wrap); injectedAny = true; } });  if (posts.length === 0) { document.querySelectorAll(".thing[data-url]").forEach((thing) => { if (thing.querySelector("[data-bdv-injected]")) { injectedAny = true; return; } const dataUrl = thing.getAttribute("data-url") \vert{}\vert{} ""; if (!/v\.redd\.it\vert{}\.gif(\?\vert{}$)\vert{}\.mp4(\?\vert{}$)\vert{}redgifs\vert{}gfycat/i.test(dataUrl)) return; const list = thing.querySelector("ul.flat-list.buttons"); if (!list) return; const permalink = thing.getAttribute("data-permalink"); const li = document.createElement("li"); li.appendChild(createButton(() => (permalink ? `https://www.reddit.com${permalink}` : dataUrl), { compact: true }));
+        list.appendChild(li);
+        injectedAny = true;
+      });
+    }
+    return injectedAny;
+  }
+
+  /* --- 6. rule34 --- */
+  function getRule34Media() {
+    return (
+      document.querySelector("#gelcomVideoPlayer") ||
+      document.querySelector("#image") ||
+      document.querySelector("#post-view video") ||
+      document.querySelector(".content video")
+    );
+  }
+
+  function injectRule34Bar() {
+    const media = getRule34Media();
+    if (!media) return false;
+    if (document.querySelector(".bdv-rule34-bar")) return true;
+    const holder = document.createElement("div");
+    holder.className = "bdv-rule34-bar";
+    const wrap = createButton(() => resolveRule34Url(media), { compact: true, isGif: isGifMedia(media) });
+    holder.appendChild(wrap);
+
+    const postView = document.querySelector("#post-view");
+    const contentEl = document.querySelector("#content");
+    if (postView) postView.insertBefore(holder, postView.firstChild);
+    else if (contentEl) contentEl.insertBefore(holder, contentEl.firstChild);
+    else if (media.parentElement) media.parentElement.insertBefore(holder, media);
+    else return false;
+    return true;
+  }
+
+  /* --- 7. Pornhub --- */
+  function injectPornhubBar() {
+    if (document.querySelector("[data-bdv-injected].bdv-ph-bar")) return true;
+    const actionRow =
+      document.querySelector(".video-actions-menu, .video-actions-tabs, #player + .video-wrapper .video-actions-menu") ||
+      Array.from(document.querySelectorAll("div, ul")).find((el) => {
+        const t = (el.textContent || "").toLowerCase();
+        return el.children.length >= 2 && el.children.length <= 12 && (t.includes("share") || t.includes("paylaş")) && (t.includes("favorite") || t.includes("favori"));
+      });
+    if (!actionRow) return false;
+    actionRow.appendChild(createButton(() => location.href, { compact: true, extraClass: "bdv-ph-bar" }));
+    return true;
+  }
+
+  /* --- Yedek / HTML5 overlay --- */
+  function hasSiteButtonCovering(el) {
+    if (getEffectivePosMode() !== "auto") return false;
+    const gKey = getToggleSiteKey();
+    if (gKey === "youtube" && location.pathname.startsWith("/watch")) return true;
+    const container = el.closest?.("article, shreddit-post, .thing, ytd-reel-video-renderer, #post-view");
+    if (container) {
+      if (container.querySelector?.("[data-bdv-injected]:not(.bdv-overlay), .bdv-rule34-bar")) return true;
+      if (redditInjected.has(container) && redditInjected.get(container)?.isConnected) return true;
+    }
+    return false;
+  }
+
+  function findAnchorParent(el) {
+    let p = el.parentElement;
+    for (let i = 0; i < 3 && p; i++) {
+      const style = getComputedStyle(p);
+      if (style.display !== "contents" && p.tagName !== "PICTURE" && p.tagName !== "BODY" && p.tagName !== "HTML") break;
+      p = p.parentElement;
+    }
+    if (!p || p === document.body || p === document.documentElement) return null;
+
+    if (location.hostname.includes("instagram.com") || location.hostname.includes("tiktok.com")) {
+      const vr = el.getBoundingClientRect();
+      let cur = p;
+      for (let i = 0; i < 5 && cur.parentElement && cur.parentElement !== document.body; i++) {
+        const parent = cur.parentElement;
+        const pr = parent.getBoundingClientRect();
+        if (pr.width > vr.width + 120 || pr.height > vr.height + 120) break;
+        cur = parent;
+      }
+      p = cur;
+    }
+    return p;
+  }
+
+  function updateOverlayVisibility(el, wrap) {
+    if (document.fullscreenElement) { wrap.style.display = "none"; return; }
+    const r = el.getBoundingClientRect();
+    const minW = el.tagName === "IMG" ? MIN_GIF_W : MIN_W;
+    const minH = el.tagName === "IMG" ? MIN_GIF_H : MIN_H;
+    wrap.style.display = r.width >= minW && r.height >= minH ? "inline-flex" : "none";
+  }
+
+  function attachOverlay(el, getUrl, isGif, corner = "tl") {
+    const anchor = findAnchorParent(el);
+    if (!anchor) return;
+    if (getComputedStyle(anchor).position === "static") anchor.style.position = "relative";
+    const rootNode = anchor.getRootNode();
+    if (rootNode instanceof ShadowRoot) ensureShadowStyle(rootNode);
+    const wrap = createButton(getUrl, { compact: true, overlay: true, isGif, posCorner: corner });
+    const key = getSiteKey();
+    if (customOffsets[key]) {
+      wrap.classList.remove("bdv-pos-tl", "bdv-pos-tr", "bdv-pos-bl", "bdv-pos-br");
+      wrap.style.left = `${customOffsets[key].leftPct}\%`; wrap.style.top = `${customOffsets[key].topPct}%`;
+      wrap.style.right = "auto";
+      wrap.style.bottom = "auto";
+    }
+    enableDragOnOverlay(wrap, anchor);
+    anchor.appendChild(wrap);
+    videoOverlays.set(el, wrap);
+    updateOverlayVisibility(el, wrap);
+  }
+
+  function syncVideoOverlays(corner = "tl") {
+    if (!isCurrentSiteAllowed()) { clearAllOverlays(true); return; }
+    for (const [el, wrap] of videoOverlays.entries()) {
+      if (!el.isConnected || !wrap.isConnected || hasSiteButtonCovering(el)) {
+        wrap.remove();
+        videoOverlays.delete(el);
+      }
+    }
+    document.querySelectorAll("video").forEach((video) => {
+      if (hasSiteButtonCovering(video)) return;
+      if (!videoOverlays.has(video)) attachOverlay(video, () => resolveVideoUrl(video), isGifMedia(video), corner);
+      else updateOverlayVisibility(video, videoOverlays.get(video));
+    });
+    document.querySelectorAll('img[src*=".gif"]').forEach((img) => {
+      if (!isGifMedia(img) || hasSiteButtonCovering(img)) return;
+      if (!videoOverlays.has(img)) attachOverlay(img, () => directMediaSrc(img) || location.href, true, corner);
+      else updateOverlayVisibility(img, videoOverlays.get(img));
+    });
+  }
+
+  function scan() {
+    if (!btnCfgLoaded) return;
+    if (!isCurrentSiteAllowed()) {
+      clearAllButtons();
+      return;
+    }
+
+    const gKey = getToggleSiteKey();
+    const posMode = getEffectivePosMode();
+
+    if (posMode === "hide") {
+      clearAllButtons();
+      return;
+    }
+
+    // YouTube
+    if (gKey === "youtube") {
+      if (location.pathname.startsWith("/shorts/")) {
+        document.querySelectorAll(".bdv-yt-main").forEach((el) => el.remove());
+        restoreNativeYouTubeDownload();
+        if (["tl", "tr", "bl", "br"].includes(posMode)) {
+          document.querySelectorAll(".bdv-yt-short").forEach((el) => el.remove());
+          syncVideoOverlays(posMode);
+        } else {
+          injectYouTubeShortsBar();
+          clearAllOverlays(false);
+        }
+        document.querySelectorAll(".bdv-wrap").forEach(applyThemeClasses);
+        return;
+      }
+      document.querySelectorAll(".bdv-yt-short").forEach((el) => el.remove());
+      if (location.pathname.startsWith("/watch")) {
+        if (["tl", "tr", "bl", "br"].includes(posMode)) {
+          document.querySelectorAll(".bdv-yt-main").forEach((el) => el.remove());
+          restoreNativeYouTubeDownload();
+          syncVideoOverlays(posMode);
+        } else {
+          clearAllOverlays(false);
+          injectYouTubeBar();
+        }
+      } else {
+        injectYouTubeBar();
+        syncVideoOverlays(posMode === "auto" ? "tl" : posMode);
+      }
+      document.querySelectorAll(".bdv-wrap").forEach(applyThemeClasses);
+      return;
+    }
+
+    // Listede olmayan siteler: yalnızca "Tüm HTML5 videolar" anahtarı açıkken buraya ulaşır
+    if (gKey === "generic") {
+      syncVideoOverlays(["tl", "tr", "bl", "br"].includes(posMode) ? posMode : "tl");
+      document.querySelectorAll(".bdv-wrap").forEach(applyThemeClasses);
+      return;
+    }
+
+    // Desteklenen sitede kullanıcı köşe konumu seçtiyse yalnızca overlay göster (üst üste binmesin)
+    if (["tl", "tr", "bl", "br"].includes(posMode)) {
+      clearInjectedNonYt();
+      syncVideoOverlays(posMode);
+      document.querySelectorAll(".bdv-wrap").forEach(applyThemeClasses);
+      return;
+    }
+
+    // TikTok: ayrı bar enjektörü yok, kendi anahtarına bağlı overlay kullanır
+    if (gKey === "tiktok") {
+      syncVideoOverlays("tl");
+      document.querySelectorAll(".bdv-wrap").forEach(applyThemeClasses);
+      return;
+    }
+
+    // Diğer desteklenen siteler (auto mod): yalnızca siteye özel buton çıksın, HTML5 overlay binmesin
+    if (gKey === "instagram") {
+      if (/^\/reels?(\/|$)/.test(location.pathname)) {
+        document.querySelectorAll(".bdv-ig-feed").forEach((el) => el.remove());
+        igFeedIcons.clear();
+        injectInstagramReelsBar();
+      } else {
+        document.querySelectorAll(".bdv-ig-reel").forEach((el) => el.remove());
+        const placed = injectInstagramFeedBar();
+        if (!placed) injectInstagramReelsBar();
+      }
+    } else if (gKey === "x") {
+      injectXBar();
+    } else if (gKey === "reddit") {
+      injectRedditBar();
+    } else if (gKey === "rule34") {
+      injectRule34Bar();
+    } else if (gKey === "pornhub") {
+      injectPornhubBar();
+    }
+
+    clearAllOverlays(false);
+    document.querySelectorAll(".bdv-wrap").forEach(applyThemeClasses);
+  }
+
+  let scanTimer = null;
+  function scheduleScan() {
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(scan, 160);
+  }
+
+  function handleScroll() {
+    if (sharedMenu && sharedMenu.classList.contains("open")) {
+      if (Date.now() - menuOpenedAt >= 250 && Math.abs(window.scrollY - menuOpenedScrollY) > 20) {
+        closeMenu();
+      }
+    }
+    if (btnCfgLoaded && isCurrentSiteAllowed() && (location.hostname.includes("instagram.com") || location.pathname.startsWith("/shorts/"))) {
+      scheduleScan();
+    }
+  }
+
+  function handleVisibilityChange() {
+    if (!btnCfgLoaded || !isCurrentSiteAllowed()) return;
+    refreshIgFeedIcons();
+    for (const [el, wrap] of videoOverlays.entries()) {
+      if (!el.isConnected) { wrap.remove(); videoOverlays.delete(el); }
+      else updateOverlayVisibility(el, wrap);
+    }
+  }
+
+  setInterval(scan, 1200);
+  window.addEventListener("yt-navigate-finish", scheduleScan);
+  window.addEventListener("popstate", scheduleScan);
+  window.addEventListener("scroll", handleScroll, { passive: true, capture: true });
+  window.addEventListener("resize", handleVisibilityChange, { passive: true });
+  document.addEventListener("fullscreenchange", handleVisibilityChange);
+  new MutationObserver(scheduleScan).observe(document.documentElement, { childList: true, subtree: true });
+})();
