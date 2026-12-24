@@ -395,6 +395,69 @@
 .bdv-overlay.bdv-pos-br { bottom: 10px; right: 10px; top: auto; left: auto; }
 .bdv-overlay:hover, .bdv-overlay.bdv-active { opacity: 1; z-index: 100000; }
 
+/* X (Twitter) sağdaki 3 ikonun solundaki minimal ikon buton */
+.bdv-wrap.bdv-x-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 4px;
+  align-self: center;
+}
+.bdv-wrap.bdv-x-icon .bdv-btn {
+  width: 32px !important;
+  min-width: 32px !important;
+  height: 32px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: rgb(113, 118, 123) !important;
+}
+.bdv-wrap.bdv-x-icon .bdv-btn:hover {
+  background: rgba(29, 155, 240, 0.12) !important;
+  color: rgb(29, 155, 240) !important;
+}
+.bdv-wrap.bdv-x-icon .bdv-lbl { display: none !important; }
+.bdv-wrap.bdv-x-icon .bdv-btn svg { width: 17px !important; height: 17px !important; }
+
+/* HTML5 video üzerindeki küçük, minimal, şeffaf ikon butonu */
+.bdv-wrap.bdv-mini-icon {
+  opacity: 0.42;
+  transition: opacity 0.16s ease, transform 0.14s ease;
+}
+.bdv-wrap.bdv-mini-icon:hover,
+.bdv-wrap.bdv-mini-icon.bdv-active {
+  opacity: 1;
+}
+.bdv-wrap.bdv-mini-icon .bdv-btn {
+  width: 30px !important;
+  min-width: 30px !important;
+  height: 30px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+  background: rgba(15, 15, 18, 0.58) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+  backdrop-filter: blur(8px) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35) !important;
+}
+.bdv-wrap.bdv-mini-icon .bdv-btn:hover {
+  background: rgba(20, 20, 24, 0.88) !important;
+  transform: scale(1.06);
+}
+.bdv-wrap.bdv-mini-icon .bdv-lbl { display: none !important; }
+.bdv-wrap.bdv-mini-icon .bdv-btn svg { width: 14px !important; height: 14px !important; }
+.bdv-wrap.bdv-mini-icon .bdv-btn.bdv-working {
+  min-width: 118px !important;
+  width: auto !important;
+  padding: 0 10px !important;
+}
+.bdv-wrap.bdv-mini-icon .bdv-btn.bdv-working .bdv-lbl { display: inline !important; }
+
 .bdv-drag-mode .bdv-btn {
   outline: 2px dashed #7aa7ff !important;
   outline-offset: 2px;

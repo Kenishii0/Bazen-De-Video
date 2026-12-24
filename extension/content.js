@@ -1473,7 +1473,32 @@
         );
         return cleanXStatusUrl(anyStatus?.href || (location.pathname.includes("/status/") ? location.href : ""));
       };
-      group.appendChild(createButton(getTweetUrl, { compact: true, isGif: isGifMedia(article.querySelector("video")) }));
+      const wrap = createButton(getTweetUrl, {
+        compact: true,
+        iconOnly: true,
+        isGif: isGifMedia(article.querySelector("video")),
+        extraClass: "bdv-x-icon",
+      });
+
+      const bookmarkBtn = group.querySelector('[data-testid="bookmark"], [data-testid="removeBookmark"]');
+      const shareBtn = group.querySelector('button[aria-label*="Share" i], button[aria-label*="Paylaş" i], [data-testid="share"]');
+      const rightAnchor = bookmarkBtn || shareBtn;
+
+      if (rightAnchor) {
+        let cell = rightAnchor;
+        while (cell.parentElement && cell.parentElement !== group) {
+          cell = cell.parentElement;
+        }
+        const prev = cell.previousElementSibling;
+        const isThirdIcon = prev && !prev.querySelector('[data-testid="like"], [data-testid="unlike"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="reply"]');
+        const insertBeforeNode = isThirdIcon ? prev : cell;
+        if (insertBeforeNode.parentElement === group) {
+          group.insertBefore(wrap, insertBeforeNode);
+          injectedAny = true;
+          return;
+        }
+      }
+      group.appendChild(wrap);
       injectedAny = true;
     });
     return injectedAny;
@@ -1648,13 +1673,44 @@
     wrap.style.display = r.width >= minW && r.height >= minH ? "inline-flex" : "none";
   }
 
+  function resolveHtml5VideoUrl(video) {
+    if (!video) return location.href;
+    const candidates = [
+      video.currentSrc,
+      video.getAttribute("src"),
+      video.src,
+      video.getAttribute("data-src"),
+      video.getAttribute("data-video-url"),
+      ...Array.from(video.querySelectorAll("source")).map((s) => s.src || s.getAttribute("src")),
+    ];
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const trimmed = String(raw).trim();
+      if (!trimmed || /^blob:/i.test(trimmed) || /^data:/i.test(trimmed)) continue;
+      try {
+        const abs = new URL(trimmed, location.href).href;
+        if (/^https?:\/\//i.test(abs)) return abs;
+      } catch {}
+    }
+    const fallback = (typeof resolveVideoUrl === "function") ? resolveVideoUrl(video) : "";
+    if (fallback && /^https?:\/\//i.test(fallback)) return fallback;
+    return location.href;
+  }
+
   function attachOverlay(el, getUrl, isGif, corner = "tl") {
     const anchor = findAnchorParent(el);
     if (!anchor) return;
     if (getComputedStyle(anchor).position === "static") anchor.style.position = "relative";
     const rootNode = anchor.getRootNode();
     if (rootNode instanceof ShadowRoot) ensureShadowStyle(rootNode);
-    const wrap = createButton(getUrl, { compact: true, overlay: true, isGif, posCorner: corner });
+    const wrap = createButton(getUrl, {
+      compact: true,
+      overlay: true,
+      iconOnly: true,
+      isGif,
+      posCorner: corner,
+      extraClass: "bdv-mini-icon",
+    });
     const key = getSiteKey();
     if (customOffsets[key]) {
       wrap.classList.remove("bdv-pos-tl", "bdv-pos-tr", "bdv-pos-bl", "bdv-pos-br");
@@ -1679,7 +1735,7 @@
     }
     document.querySelectorAll("video").forEach((video) => {
       if (hasSiteButtonCovering(video)) return;
-      if (!videoOverlays.has(video)) attachOverlay(video, () => resolveVideoUrl(video), isGifMedia(video), corner);
+      if (!videoOverlays.has(video)) attachOverlay(video, () => resolveHtml5VideoUrl(video), isGifMedia(video), corner);
       else updateOverlayVisibility(video, videoOverlays.get(video));
     });
     document.querySelectorAll('img[src*=".gif"]').forEach((img) => {
