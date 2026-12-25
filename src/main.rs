@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.28";
+const CURRENT_VERSION: &str = "1.12.29";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -301,6 +301,8 @@ struct AppSettings {
     autostart: bool,
     #[serde(default = "default_true")]
     autostart_minimized: bool,
+    #[serde(default)]
+    ext_setup_done: bool,
 }
 
 fn default_true() -> bool {
@@ -313,6 +315,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             autostart: false,
             autostart_minimized: true,
+            ext_setup_done: false,
         }
     }
 }
@@ -3715,14 +3718,49 @@ fn clear_logs() -> String {
     "Log kayıtları temizlendi.".to_string()
 }
 
-#[tauri::command]
-fn prepare_extension() -> Result<String, String> {
-    let base = downloads_dir().join("Sipsak-Eklenti");
+#[derive(Serialize)]
+struct BrowserOpenResult {
+    launched: bool,
+    browser_found: bool,
+    ext_url: String,
+    message: String,
+}
 
-    fs::create_dir_all(&base).map_err(|e| format!("Klasör oluşturulamadı: {}", e))?;
+fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    let escaped = text.replace('\'', "''");
+    let status = silent_cmd("powershell")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &format!("Set-Clipboard -Value '{}'", escaped),
+        ])
+        .status()
+        .map_err(|e| format!("Panoya kopyalanamadı: {}", e))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Panoya kopyalama başarısız oldu.".to_string())
+    }
+}
+
+fn write_extension_files(base: &Path, for_firefox: bool) -> Result<String, String> {
+    fs::create_dir_all(base).map_err(|e| format!("Klasör oluşturulamadı: {}", e))?;
+
+    let manifest_owned: String;
+    let manifest_content: &str = if for_firefox {
+        manifest_owned = EXT_MANIFEST.replace(
+            r#""service_worker": "background.js""#,
+            r#""scripts": ["background.js"]"#,
+        );
+        &manifest_owned
+    } else {
+        EXT_MANIFEST
+    };
 
     let text_files = [
-        ("manifest.json", EXT_MANIFEST),
+        ("manifest.json", manifest_content),
         ("background.js", EXT_BACKGROUND),
         ("content.css", EXT_CONTENT_CSS),
         ("content.js", EXT_CONTENT_JS),
@@ -3740,17 +3778,260 @@ fn prepare_extension() -> Result<String, String> {
     fs::write(base.join("icon128.png"), EXT_ICON_128)
         .map_err(|e| format!("icon128.png yazılamadı: {}", e))?;
 
-    let path_str = base.to_string_lossy().to_string();
-    let escaped = path_str.replace('\'', "''");
-    let _ = silent_cmd("powershell")
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &format!("Set-Clipboard -Value '{}'", escaped),
-        ])
-        .status();
+    Ok(base.to_string_lossy().to_string())
+}
+
+fn env_path_join(var: &str, rel: &str) -> Option<PathBuf> {
+    let base = std::env::var_os(var)?;
+    let p = PathBuf::from(base).join(rel);
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn query_app_path(exe_name: &str) -> Option<PathBuf> {
+    for hive in ["HKCU", "HKLM"] {
+        let key = format!(
+            r"{}\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}",
+            hive, exe_name
+        );
+        if let Ok(out) = silent_cmd("reg").args(["query", &key, "/ve"]).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some(idx) = line.find("REG_SZ") {
+                        let val = line[idx + 6..].trim().trim_matches('"');
+                        if !val.is_empty() {
+                            let p = PathBuf::from(val);
+                            if p.is_file() {
+                                return Some(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_browser_exe(browser: &str) -> Option<PathBuf> {
+    let b = browser.trim().to_ascii_lowercase();
+    let candidates: &[(&str, &str)] = match b.as_str() {
+        "chrome" => &[
+            ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+            ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
+            ("LocalAppData", r"Google\Chrome\Application\chrome.exe"),
+        ],
+        "edge" => &[
+            ("ProgramFiles(x86)", r"Microsoft\Edge\Application\msedge.exe"),
+            ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+        ],
+        "opera" => &[
+            ("LocalAppData", r"Programs\Opera\opera.exe"),
+            ("LocalAppData", r"Programs\Opera\launcher.exe"),
+            ("ProgramFiles", r"Opera\opera.exe"),
+            ("ProgramFiles", r"Opera\launcher.exe"),
+        ],
+        "operagx" => &[
+            ("LocalAppData", r"Programs\Opera GX\opera.exe"),
+            ("LocalAppData", r"Programs\Opera GX\launcher.exe"),
+            ("ProgramFiles", r"Opera GX\opera.exe"),
+            ("ProgramFiles", r"Opera GX\launcher.exe"),
+        ],
+        "brave" => &[
+            ("ProgramFiles", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ("ProgramFiles(x86)", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ("LocalAppData", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ],
+        "vivaldi" => &[
+            ("LocalAppData", r"Vivaldi\Application\vivaldi.exe"),
+            ("ProgramFiles", r"Vivaldi\Application\vivaldi.exe"),
+        ],
+        "firefox" => &[
+            ("ProgramFiles", r"Mozilla Firefox\firefox.exe"),
+            ("ProgramFiles(x86)", r"Mozilla Firefox\firefox.exe"),
+            ("LocalAppData", r"Mozilla Firefox\firefox.exe"),
+        ],
+        _ => return None,
+    };
+
+    for (var, rel) in candidates {
+        if let Some(p) = env_path_join(var, rel) {
+            return Some(p);
+        }
+    }
+
+    let app_path_exe = match b.as_str() {
+        "chrome" => Some("chrome.exe"),
+        "edge" => Some("msedge.exe"),
+        "opera" => Some("opera.exe"),
+        "brave" => Some("brave.exe"),
+        "vivaldi" => Some("vivaldi.exe"),
+        "firefox" => Some("firefox.exe"),
+        _ => None,
+    };
+    if let Some(exe_name) = app_path_exe {
+        if let Some(p) = query_app_path(exe_name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn browser_extensions_url(browser: &str) -> &'static str {
+    match browser.trim().to_ascii_lowercase().as_str() {
+        "edge" => "edge://extensions",
+        "opera" | "operagx" => "opera://extensions",
+        "brave" => "brave://extensions",
+        "vivaldi" => "vivaldi://extensions",
+        "firefox" => "about:debugging#/runtime/this-firefox",
+        _ => "chrome://extensions",
+    }
+}
+
+fn browser_display_name(browser: &str) -> &'static str {
+    match browser.trim().to_ascii_lowercase().as_str() {
+        "edge" => "Edge",
+        "opera" => "Opera",
+        "operagx" => "Opera GX",
+        "brave" => "Brave",
+        "vivaldi" => "Vivaldi",
+        "firefox" => "Firefox",
+        _ => "Chrome",
+    }
+}
+
+#[tauri::command]
+fn set_ext_setup_done(
+    settings: State<'_, SharedAppSettings>,
+    done: bool,
+) -> Result<AppSettings, String> {
+    let updated = {
+        let mut g = settings
+            .lock()
+            .map_err(|_| "Ayar kilidi alınamadı.".to_string())?;
+        g.ext_setup_done = done;
+        save_app_settings(&g)?;
+        g.clone()
+    };
+    append_log(
+        "INFO",
+        &format!(
+            "Eklenti kurulum rehberi durumu güncellendi: {}",
+            if done { "tamamlandı" } else { "tekrar göster" }
+        ),
+    );
+    Ok(updated)
+}
+
+#[tauri::command]
+fn detect_installed_browsers() -> Vec<String> {
+    let list = ["chrome", "edge", "opera", "operagx", "brave", "vivaldi", "firefox"];
+    list.into_iter()
+        .filter(|b| detect_browser_exe(b).is_some())
+        .map(|b| b.to_string())
+        .collect()
+}
+
+#[tauri::command]
+fn extract_extension_only(
+    browser: Option<String>,
+    open_explorer: Option<bool>,
+    copy_path: Option<bool>,
+) -> Result<String, String> {
+    let for_firefox = browser
+        .as_deref()
+        .map(|s| s.trim().eq_ignore_ascii_case("firefox"))
+        .unwrap_or(false);
+    let folder_name = if for_firefox {
+        "Sipsak-Eklenti-Firefox"
+    } else {
+        "Sipsak-Eklenti"
+    };
+    let base = downloads_dir().join(folder_name);
+    let path_str = write_extension_files(&base, for_firefox)?;
+    if copy_path.unwrap_or(true) {
+        let _ = copy_text_to_clipboard(&path_str);
+    }
+    if open_explorer.unwrap_or(false) {
+        let _ = Command::new("explorer").arg(&base).spawn();
+    }
+    Ok(path_str)
+}
+
+#[tauri::command]
+fn copy_to_clipboard(text: String) -> Result<(), String> {
+    copy_text_to_clipboard(&text)
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(path.trim());
+    if !p.is_dir() {
+        return Err("Klasör bulunamadı.".to_string());
+    }
+    Command::new("explorer")
+        .arg(&p)
+        .spawn()
+        .map_err(|e| format!("Klasör açılamadı: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_browser_extensions(browser: String) -> Result<BrowserOpenResult, String> {
+    let b = browser.trim().to_ascii_lowercase();
+    let ext_url = browser_extensions_url(&b).to_string();
+    let label = browser_display_name(&b);
+
+    match detect_browser_exe(&b) {
+        Some(exe) => {
+            let mut cmd = Command::new(&exe);
+            if b == "firefox" {
+                cmd.args(["-new-tab", &ext_url]);
+            } else {
+                cmd.arg(&ext_url);
+            }
+            match cmd.spawn() {
+                Ok(_) => Ok(BrowserOpenResult {
+                    launched: true,
+                    browser_found: true,
+                    ext_url: ext_url.clone(),
+                    message: format!(
+                        "{} açıldı. Güvenlik gereği sayfa otomatik gelmezse \"Adresi Kopyala\" ile {} adresini adres çubuğuna yapıştır.",
+                        label, ext_url
+                    ),
+                }),
+                Err(e) => Ok(BrowserOpenResult {
+                    launched: false,
+                    browser_found: true,
+                    ext_url: ext_url.clone(),
+                    message: format!(
+                        "{} başlatılamadı ({}). Tarayıcıyı elle açıp {} adresine git.",
+                        label, e, ext_url
+                    ),
+                }),
+            }
+        }
+        None => Ok(BrowserOpenResult {
+            launched: false,
+            browser_found: false,
+            ext_url: ext_url.clone(),
+            message: format!(
+                "{} bilgisayarda otomatik bulunamadı. Tarayıcıyı elle açıp \"Adresi Kopyala\" ile {} adresine git.",
+                label, ext_url
+            ),
+        }),
+    }
+}
+
+#[tauri::command]
+fn prepare_extension() -> Result<String, String> {
+    let base = downloads_dir().join("Sipsak-Eklenti");
+    let path_str = write_extension_files(&base, false)?;
+    let _ = copy_text_to_clipboard(&path_str);
     let _ = Command::new("explorer").arg(&base).spawn();
 
     Ok(format!(
@@ -3899,6 +4180,12 @@ fn main() {
             download_local,
             open_downloads,
             prepare_extension,
+            set_ext_setup_done,
+            detect_installed_browsers,
+            extract_extension_only,
+            copy_to_clipboard,
+            open_folder,
+            open_browser_extensions,
             get_logs,
             open_log_file,
             clear_logs

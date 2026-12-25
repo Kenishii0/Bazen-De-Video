@@ -73,6 +73,258 @@
     color: var(--text);
   }
 
+  /* İlk açılış eklenti kurulum rehberi */
+  .extw-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: rgba(7, 10, 18, 0.80);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+  }
+  .extw-backdrop.open { display: flex; }
+
+  .extw-card {
+    width: min(650px, 100%);
+    max-height: 92vh;
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 20px 22px 18px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .extw-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .extw-title {
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+  .extw-sub {
+    margin-top: 3px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .extw-close {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .extw-close:hover { background: var(--active-nav); color: var(--text); }
+
+  .extw-section-lbl {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .extw-browsers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .extw-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--input);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .extw-chip:hover { background: var(--active-nav); }
+  .extw-chip.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+  .extw-chip-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    display: none;
+  }
+  .extw-chip.installed .extw-chip-dot { display: inline-block; }
+
+  .extw-step {
+    background: rgba(19, 24, 38, 0.72);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 12px 14px;
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+  }
+  .extw-step-num {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid rgba(122, 167, 255, 0.35);
+    font-size: 12.5px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .extw-step-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .extw-step-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .extw-step-desc {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.48;
+  }
+  .extw-step-desc b { color: var(--text); font-weight: 700; }
+  .extw-kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--active-nav);
+    color: var(--text);
+    font-family: Consolas, monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .extw-path-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .extw-path-input {
+    flex: 1;
+    min-width: 210px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    color: var(--text);
+    padding: 7px 10px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px;
+    outline: none;
+  }
+  .extw-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--active-nav);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .extw-btn:hover { border-color: var(--accent); }
+  .extw-btn-primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-color: var(--accent);
+    font-weight: 700;
+  }
+  .extw-btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .extw-btn-ok {
+    background: var(--ok);
+    color: #091c15;
+    border-color: var(--ok);
+    font-weight: 700;
+  }
+  .extw-btn-ok:hover { filter: brightness(1.05); }
+
+  .extw-msg {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.4;
+    min-height: 1em;
+  }
+  .extw-msg.ok { color: var(--ok); }
+  .extw-msg.err { color: var(--err); }
+  .extw-warn {
+    font-size: 12px;
+    color: #fcd34d;
+    background: rgba(251, 191, 36, 0.10);
+    border: 1px solid rgba(251, 191, 36, 0.30);
+    border-radius: 9px;
+    padding: 7px 10px;
+    line-height: 1.42;
+  }
+
+  .extw-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+  }
+  .extw-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .extw-check input {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .extw-foot-btns {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
   .nav-btn {
     width: 100%;
     text-align: left;
@@ -747,8 +999,9 @@
       <div class="panel">
         <p class="status"><b>Not:</b> Chrome ve Edge güvenlik kuralları gereği masaüstü uygulamalarının eklentiyi sessizce otomatik yüklemesine izin vermez. Butona basınca eklenti <b>İndirilenler\Sipsak-Eklenti</b> klasörüne kaydedilir, yolu panoya kopyalanır ve klasör açılır.</p>
         <p class="status">Ardından <b>chrome://extensions</b> (veya <b>edge://extensions</b>) → <b>Geliştirici Modu</b> → <b>Paketlenmemiş öğe yükle</b> ile o klasörü seç.</p>
-        <div class="row">
-          <button class="btn btn-primary" onclick="setupExt()">Eklentiyi İndirilenler'e Kaydet ve Aç</button>
+        <div class="row" style="gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="openExtWizard(false)">Kurulum Rehberini Aç</button>
+          <button class="extw-btn" onclick="setupExt()">Eklentiyi İndirilenler'e Kaydet ve Aç</button>
         </div>
         <div id="ext-status" class="status"></div>
       </div>
@@ -1071,6 +1324,10 @@ async function loadAppSettings() {
     if (elAuto) elAuto.checked = lastAutostart;
     if (elMin) elMin.checked = lastAutostartMin;
     syncAutostartSubUI();
+    if (cfg && cfg.ext_setup_done === false && typeof window.__extWizAutoChecked === 'undefined') {
+      window.__extWizAutoChecked = true;
+      setTimeout(() => openExtWizard(true), 220);
+    }
     if (st) {
       st.className = 'status';
       const trayTxt = elTray.checked ? "X'e basınca sistem tepsisine gizlenir" : "X'e basınca tamamen kapanır";
@@ -1335,6 +1592,294 @@ async function setupExt() {
   try { st.className = 'status ok'; st.textContent = await callTauri('prepare_extension'); }
   catch (e) { st.className = 'status err'; st.textContent = String(e); }
 }
+</script>
+
+<div id="extw-backdrop" class="extw-backdrop" role="dialog" aria-modal="true" aria-labelledby="extw-title">
+  <div class="extw-card">
+    <div class="extw-head">
+      <div>
+        <div id="extw-title" class="extw-title">Şipşak Tarayıcı Eklentisi Kurulumu</div>
+        <div class="extw-sub">Videoların üzerinde tek tıkla indirme ve sıkıştırma butonu için 3 kısa adımda eklentiyi tarayıcına ekle.</div>
+      </div>
+      <button type="button" class="extw-close" aria-label="Kapat" onclick="extwFinish(false)">×</button>
+    </div>
+
+    <div>
+      <div class="extw-section-lbl">1. Tarayıcını Seç (Yeşil nokta: kurulu)</div>
+      <div id="extw-browsers" class="extw-browsers"></div>
+    </div>
+
+    <div class="extw-step">
+      <div class="extw-step-num">1</div>
+      <div class="extw-step-body">
+        <div class="extw-step-title">Eklenti klasörünü hazırla ve yolunu kopyala</div>
+        <div class="extw-path-row">
+          <input id="extw-path-input" class="extw-path-input" type="text" readonly value="Hazırlanıyor..." />
+          <button type="button" id="extw-copy-path-btn" class="extw-btn extw-btn-primary" onclick="extwPreparePath(true, false)">Hazırla ve Yolu Kopyala</button>
+          <button type="button" class="extw-btn" onclick="extwOpenFolder()">Klasörü Aç</button>
+        </div>
+        <div id="extw-path-msg" class="extw-msg"></div>
+      </div>
+    </div>
+
+    <div class="extw-step">
+      <div class="extw-step-num">2</div>
+      <div class="extw-step-body">
+        <div class="extw-step-title" id="extw-open-title">Tarayıcının eklenti sayfasını aç</div>
+        <div class="extw-path-row">
+          <input id="extw-url-input" class="extw-path-input" type="text" readonly value="chrome://extensions" />
+          <button type="button" id="extw-open-browser-btn" class="extw-btn extw-btn-primary" onclick="extwOpenBrowser()">Chrome'da Aç</button>
+          <button type="button" class="extw-btn" onclick="extwCopyUrl()">Adresi Kopyala</button>
+        </div>
+        <div id="extw-url-msg" class="extw-msg">Ana buton panodaki klasör yolunu silmez.</div>
+      </div>
+    </div>
+
+    <div class="extw-step">
+      <div class="extw-step-num">3</div>
+      <div class="extw-step-body">
+        <div class="extw-step-title" id="extw-step3-title">Geliştirici Modu'nu aç ve klasör yolunu yapıştır</div>
+        <div id="extw-step3-desc" class="extw-step-desc"></div>
+        <div class="extw-path-row">
+          <button type="button" class="extw-btn" onclick="extwPreparePath(true, false)">Klasör Yolunu Tekrar Kopyala</button>
+        </div>
+        <div id="extw-ff-warn" class="extw-warn" style="display:none;">
+          <b>Firefox Notu:</b> Geçici olarak yüklenen eklentiler Firefox kapatılıp açıldığında otomatik kaldırılır; kalıcı kullanım için eklentinin Mozilla tarafından imzalanmış olması gerekir.
+        </div>
+      </div>
+    </div>
+
+    <div class="extw-foot">
+      <label class="extw-check">
+        <input type="checkbox" id="extw-dont-show" />
+        <span>Bir daha otomatik gösterme</span>
+      </label>
+      <div class="extw-foot-btns">
+        <button type="button" class="extw-btn" onclick="extwFinish(false)">Şimdi Değil</button>
+        <button type="button" class="extw-btn extw-btn-ok" onclick="extwFinish(true)">Kurulumu Tamamladım</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const EXTW_BROWSERS = [
+  {
+    id: 'chrome',
+    name: 'Chrome',
+    url: 'chrome://extensions',
+    openText: "Chrome'da Aç",
+    devText: 'Sağ üst köşedeki <b>Geliştirici modu</b> anahtarını aç → sol üstten <b>Paketlenmemiş öğe yükle</b> butonuna tıkla.',
+    pasteText: 'Açılan klasör seçme penceresinin üst adres çubuğuna tıkla (<span class="extw-kbd">Alt+D</span>), <span class="extw-kbd">Ctrl+V</span> ile yolu yapıştırıp <span class="extw-kbd">Enter</span> → <b>Klasör Seç</b> de.'
+  },
+  {
+    id: 'edge',
+    name: 'Edge',
+    url: 'edge://extensions',
+    openText: "Edge'de Aç",
+    devText: 'Sol menüdeki (veya üstteki) <b>Geliştirici modu</b> anahtarını aç → <b>Paketlenmemiş öğeyi yükle</b> butonuna tıkla.',
+    pasteText: 'Açılan pencerenin adres çubuğuna <span class="extw-kbd">Alt+D</span> → <span class="extw-kbd">Ctrl+V</span> → <span class="extw-kbd">Enter</span> → <b>Klasör Seç</b> de.'
+  },
+  {
+    id: 'opera',
+    name: 'Opera',
+    url: 'opera://extensions',
+    openText: "Opera'da Aç",
+    devText: 'Sağ üstteki <b>Geliştirici modu</b> anahtarını aç → sol üstten <b>Paketlenmemiş uzantı yükle</b> butonuna tıkla.',
+    pasteText: 'Açılan pencerenin adres çubuğuna <span class="extw-kbd">Alt+D</span> → <span class="extw-kbd">Ctrl+V</span> → <span class="extw-kbd">Enter</span> → <b>Klasör Seç</b> de.'
+  },
+  {
+    id: 'operagx',
+    name: 'Opera GX',
+    url: 'opera://extensions',
+    openText: "Opera GX'te Aç",
+    devText: 'Sağ üstteki <b>Geliştirici modu</b> anahtarını aç → sol üstten <b>Paketlenmemiş uzantı yükle</b> butonuna tıkla.',
+    pasteText: 'Açılan pencerenin adres çubuğuna <span class="extw-kbd">Alt+D</span> → <span class="extw-kbd">Ctrl+V</span> → <span class="extw-kbd">Enter</span> → <b>Klasör Seç</b> de.'
+  },
+  {
+    id: 'brave',
+    name: 'Brave',
+    url: 'brave://extensions',
+    openText: "Brave'de Aç",
+    devText: 'Sağ üstteki <b>Geliştirici modu</b> anahtarını aç → <b>Paketlenmemiş yükle</b> butonuna tıkla.',
+    pasteText: 'Açılan pencerenin adres çubuğuna <span class="extw-kbd">Alt+D</span> → <span class="extw-kbd">Ctrl+V</span> → <span class="extw-kbd">Enter</span> → <b>Klasör Seç</b> de.'
+  },
+  {
+    id: 'vivaldi',
+    name: 'Vivaldi',
+    url: 'vivaldi://extensions',
+    openText: "Vivaldi'de Aç",
+    devText: 'Sağ üstteki <b>Geliştirici modu</b> anahtarını aç → <b>Paketlenmemiş uzantı yükle</b> butonuna tıkla.',
+    pasteText: 'Açılan pencerenin adres çubuğuna <span class="extw-kbd">Alt+D</span> → <span class="extw-kbd">Ctrl+V</span> → <span class="extw-kbd">Enter</span> → <b>Klasör Seç</b> de.'
+  },
+  {
+    id: 'firefox',
+    name: 'Firefox',
+    url: 'about:debugging#/runtime/this-firefox',
+    openText: "Firefox'ta Aç",
+    devText: 'Sol menüden <b>Bu Firefox</b> bölümüne gir → <b>Geçici Eklenti Yükle...</b> butonuna tıkla.',
+    pasteText: 'Açılan dosya penceresinin adres çubuğuna <span class="extw-kbd">Alt+D</span> → <span class="extw-kbd">Ctrl+V</span> → <span class="extw-kbd">Enter</span> yap ve klasörün içindeki <b>manifest.json</b> dosyasını seç.'
+  }
+];
+
+let extwSelected = 'chrome';
+let extwInstalled = new Set();
+let extwLastPath = '';
+
+function extwInvoke(cmd, args) {
+  if (typeof callTauri === 'function') return callTauri(cmd, args);
+  if (typeof bdvInvoke === 'function') return bdvInvoke(cmd, args);
+  return window.__TAURI__.core.invoke(cmd, args);
+}
+
+function extwGetBrowser() {
+  return EXTW_BROWSERS.find((b) => b.id === extwSelected) || EXTW_BROWSERS[0];
+}
+
+function extwRenderChips() {
+  const wrap = document.getElementById('extw-browsers');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  EXTW_BROWSERS.forEach((b) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'extw-chip' + (b.id === extwSelected ? ' active' : '') + (extwInstalled.has(b.id) ? ' installed' : '');
+    const dot = document.createElement('span');
+    dot.className = 'extw-chip-dot';
+    const txt = document.createElement('span');
+    txt.textContent = b.name;
+    btn.appendChild(dot);
+    btn.appendChild(txt);
+    btn.title = extwInstalled.has(b.id) ? `${b.name} (bilgisayarda bulundu)` : b.name;
+    btn.addEventListener('click', () => extwSelectBrowser(b.id));
+    wrap.appendChild(btn);
+  });
+}
+
+function extwRenderTexts() {
+  const b = extwGetBrowser();
+  const urlInp = document.getElementById('extw-url-input');
+  const openBtn = document.getElementById('extw-open-browser-btn');
+  const openTitle = document.getElementById('extw-open-title');
+  const step3Title = document.getElementById('extw-step3-title');
+  const step3Desc = document.getElementById('extw-step3-desc');
+  const ffWarn = document.getElementById('extw-ff-warn');
+  if (urlInp) urlInp.value = b.url;
+  if (openBtn) openBtn.textContent = b.openText;
+  if (openTitle) openTitle.textContent = `${b.name} eklenti sayfasını aç`;
+  if (step3Title) step3Title.textContent = b.id === 'firefox'
+    ? 'Geçici Eklenti olarak manifest.json dosyasını seç'
+    : 'Geliştirici Modu\'nu aç ve klasör yolunu yapıştır';
+  if (step3Desc) step3Desc.innerHTML = `${b.devText}<br />${b.pasteText}`;
+  if (ffWarn) ffWarn.style.display = b.id === 'firefox' ? 'block' : 'none';
+}
+
+function extwSelectBrowser(id) {
+  extwSelected = id;
+  extwRenderChips();
+  extwRenderTexts();
+  const urlMsg = document.getElementById('extw-url-msg');
+  if (urlMsg) { urlMsg.className = 'extw-msg'; urlMsg.textContent = 'Ana buton panodaki klasör yolunu silmez.'; }
+  extwPreparePath(false, false);
+}
+
+async function extwPreparePath(copyPath, openExplorer) {
+  const inp = document.getElementById('extw-path-input');
+  const msg = document.getElementById('extw-path-msg');
+  try {
+    const path = await extwInvoke('extract_extension_only', {
+      browser: extwSelected,
+      openExplorer: Boolean(openExplorer),
+      copyPath: Boolean(copyPath)
+    });
+    extwLastPath = path;
+    if (inp) inp.value = path;
+    if (msg) {
+      if (copyPath) {
+        msg.className = 'extw-msg ok';
+        msg.textContent = 'Eklenti hazırlandı ve klasör yolu panoya kopyalandı (Ctrl+V ile yapıştırabilirsin).';
+      } else {
+        msg.className = 'extw-msg';
+        msg.textContent = 'Eklenti dosyaları hazır. Yolu kopyalamak için "Hazırla ve Yolu Kopyala"ya tıkla.';
+      }
+    }
+  } catch (e) {
+    if (msg) { msg.className = 'extw-msg err'; msg.textContent = 'Hata: ' + String(e); }
+  }
+}
+
+async function extwOpenFolder() {
+  if (!extwLastPath) await extwPreparePath(false, true);
+  else {
+    try { await extwInvoke('open_folder', { path: extwLastPath }); }
+    catch (e) {
+      const msg = document.getElementById('extw-path-msg');
+      if (msg) { msg.className = 'extw-msg err'; msg.textContent = String(e); }
+    }
+  }
+}
+
+async function extwOpenBrowser() {
+  const msg = document.getElementById('extw-url-msg');
+  try {
+    const res = await extwInvoke('open_browser_extensions', { browser: extwSelected });
+    if (msg) {
+      msg.className = res?.launched ? 'extw-msg ok' : 'extw-msg err';
+      msg.textContent = res?.message || '';
+    }
+  } catch (e) {
+    if (msg) { msg.className = 'extw-msg err'; msg.textContent = String(e); }
+  }
+}
+
+async function extwCopyUrl() {
+  const b = extwGetBrowser();
+  const msg = document.getElementById('extw-url-msg');
+  try {
+    await extwInvoke('copy_to_clipboard', { text: b.url });
+    if (msg) {
+      msg.className = 'extw-msg ok';
+      msg.textContent = `"${b.url}" panoya kopyalandı. Adres çubuğuna yapıştırıp Enter'a bas (sonra 3. adımdaki butonla klasör yolunu tekrar kopyala).`;
+    }
+  } catch (e) {
+    if (msg) { msg.className = 'extw-msg err'; msg.textContent = 'Kopyalanamadı: ' + String(e); }
+  }
+}
+
+async function openExtWizard(isAuto) {
+  const bd = document.getElementById('extw-backdrop');
+  if (!bd) return;
+  const cb = document.getElementById('extw-dont-show');
+  if (cb) cb.checked = false;
+  bd.classList.add('open');
+
+  try {
+    const found = await extwInvoke('detect_installed_browsers');
+    extwInstalled = new Set(Array.isArray(found) ? found : []);
+    if (isAuto && extwInstalled.size > 0 && !extwInstalled.has(extwSelected)) {
+      extwSelected = Array.from(extwInstalled)[0];
+    }
+  } catch {}
+  extwRenderChips();
+  extwRenderTexts();
+  extwPreparePath(false, false);
+}
+
+async function extwFinish(markDone) {
+  const bd = document.getElementById('extw-backdrop');
+  const cb = document.getElementById('extw-dont-show');
+  if (bd) bd.classList.remove('open');
+  if (markDone || cb?.checked) {
+    try { await extwInvoke('set_ext_setup_done', { done: true }); } catch {}
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const bd = document.getElementById('extw-backdrop');
+    if (bd && bd.classList.contains('open')) extwFinish(false);
+  }
+});
 </script>
 </body>
 </html>
