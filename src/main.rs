@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.31";
+const CURRENT_VERSION: &str = "1.12.32";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -73,6 +73,9 @@ struct VideoPreview {
     thumbnail: String,
     is_live: bool,
     qualities: Vec<u32>,
+    width: u32,
+    height: u32,
+    fps: f64,
     subtitles: Vec<SubtitleOption>,
 }
 
@@ -119,6 +122,7 @@ struct DownloadOptions {
     compress_enabled: bool,
     compress_preset: String, // "crf23" | "crf28" | "crf32" | "target_mb"
     compress_target_mb: u32,
+    compress_codec: String, // "h264" | "h265"
     source: String,
 }
 
@@ -186,6 +190,8 @@ struct BridgeDownloadReq {
     compress_preset: Option<String>,
     #[serde(default)]
     compress_target_mb: Option<f64>,
+    #[serde(default)]
+    compress_codec: Option<String>,
     #[serde(default = "default_bridge_source")]
     source: String,
 }
@@ -222,6 +228,8 @@ struct EnqueueReq {
     #[serde(default)]
     compress_target_mb: Option<f64>,
     #[serde(default)]
+    compress_codec: Option<String>,
+    #[serde(default)]
     source: Option<String>,
 }
 
@@ -256,6 +264,7 @@ struct VideoMeta {
     pix_fmt: String,
     width: u32,
     height: u32,
+    fps: f64,
     acodec: Option<String>,
     has_subs: bool,
 }
@@ -979,7 +988,7 @@ fn probe_video_meta(ffprobe_path: &Path, file_path: &Path) -> Option<VideoMeta> 
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=codec_name,pix_fmt,width,height",
+            "stream=codec_name,pix_fmt,width,height,r_frame_rate,avg_frame_rate",
             "-of",
             "default=noprint_wrappers=1",
         ])
@@ -990,7 +999,25 @@ fn probe_video_meta(ffprobe_path: &Path, file_path: &Path) -> Option<VideoMeta> 
         return None;
     }
 
+    let parse_frac_fps = |raw: &str| -> f64 {
+        let s = raw.trim();
+        if let Some((num, den)) = s.split_once('/') {
+            let n = num.parse::<f64>().unwrap_or(0.0);
+            let d = den.parse::<f64>().unwrap_or(0.0);
+            if d > 0.0 && n > 0.0 && n / d <= 240.0 {
+                return n / d;
+            }
+        } else if let Ok(v) = s.parse::<f64>() {
+            if v > 0.0 && v <= 240.0 {
+                return v;
+            }
+        }
+        0.0
+    };
+
     let mut meta = VideoMeta::default();
+    let mut r_fps = 0.0;
+    let mut avg_fps = 0.0;
     let v_txt = String::from_utf8_lossy(&v_out.stdout);
     for line in v_txt.lines() {
         let trimmed = line.trim();
@@ -1002,8 +1029,13 @@ fn probe_video_meta(ffprobe_path: &Path, file_path: &Path) -> Option<VideoMeta> 
             meta.width = v.trim().parse::<u32>().unwrap_or(0);
         } else if let Some(v) = trimmed.strip_prefix("height=") {
             meta.height = v.trim().parse::<u32>().unwrap_or(0);
+        } else if let Some(v) = trimmed.strip_prefix("avg_frame_rate=") {
+            avg_fps = parse_frac_fps(v);
+        } else if let Some(v) = trimmed.strip_prefix("r_frame_rate=") {
+            r_fps = parse_frac_fps(v);
         }
     }
+    meta.fps = if avg_fps > 1.0 { avg_fps } else { r_fps };
 
     if let Ok(a_out) = silent_cmd(ffprobe_path)
         .args([
@@ -1340,6 +1372,80 @@ fn normalize_compress_mb(raw: Option<f64>) -> u32 {
     }
 }
 
+fn normalize_compress_codec(raw: Option<&str>) -> String {
+    match raw.unwrap_or("h264").trim().to_ascii_lowercase().as_str() {
+        "h265" | "hevc" | "x265" => "h265".to_string(),
+        _ => "h264".to_string(),
+    }
+}
+
+fn build_even_scale_filter(max_short_side: Option<u32>, orig_w: u32, orig_h: u32) -> String {
+    if let Some(cap) = max_short_side {
+        let short = match (orig_w, orig_h) {
+            (0, h) => h,
+            (w, 0) => w,
+            (w, h) => w.min(h),
+        };
+        if short > cap {
+            if orig_w > 0 && orig_h > 0 && orig_h > orig_w {
+                return format!("scale=min({}\\,iw):-2:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2", cap);
+            }
+            return format!("scale=-2:min({}\\,ih):flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2", cap);
+        }
+    }
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()
+}
+
+fn plan_target_mb_encode(
+    orig_w: u32,
+    orig_h: u32,
+    orig_fps: f64,
+    video_kbps: u32,
+    codec: &str,
+) -> (Option<u32>, Option<u32>, &'static str, f64) {
+    let w = if orig_w > 0 { orig_w as f64 } else { 1280.0 };
+    let h = if orig_h > 0 { orig_h as f64 } else { 720.0 };
+    let src_fps = if orig_fps > 1.0 { orig_fps } else { 30.0 };
+    let eff_mult = if codec == "h265" { 1.55 } else { 1.0 };
+
+    let calc_bpp = |cw: f64, ch: f64, cfps: f64| -> f64 {
+        ((video_kbps as f64) * 1000.0 * eff_mult) / (cw * ch * cfps.max(1.0))
+    };
+
+    let scale_dims = |cap: u32| -> (f64, f64) {
+        let short = w.min(h);
+        if short <= cap as f64 {
+            return (w, h);
+        }
+        let ratio = (cap as f64) / short;
+        (w * ratio, h * ratio)
+    };
+
+    let mut chosen_short: Option<u32> = None;
+    let mut chosen_fps: Option<u32> = None;
+    let mut eff_bpp = calc_bpp(w, h, src_fps);
+
+    if eff_bpp < 0.045 && src_fps > 35.0 {
+        chosen_fps = Some(30);
+        eff_bpp = calc_bpp(w, h, 30.0);
+    }
+
+    let fps_now = chosen_fps.map(|f| f as f64).unwrap_or(src_fps);
+    for cap in [720u32, 540, 480, 360] {
+        if eff_bpp >= 0.045 {
+            break;
+        }
+        if w.min(h) > cap as f64 {
+            let (nw, nh) = scale_dims(cap);
+            chosen_short = Some(cap);
+            eff_bpp = calc_bpp(nw, nh, fps_now);
+        }
+    }
+
+    let preset = if eff_bpp < 0.085 { "slow" } else { "medium" };
+    (chosen_short, chosen_fps, preset, eff_bpp)
+}
+
 fn is_video_file_ext(path: &Path) -> bool {
     match path
         .extension()
@@ -1489,6 +1595,7 @@ fn compress_video_after_download(
     input_path: &Path,
     preset: &str,
     target_mb: u32,
+    codec: &str,
 ) -> Result<(PathBuf, String), String> {
     let tool_dir = find_tool_dir().ok_or_else(|| "ffmpeg/ffprobe bulunamadı.".to_string())?;
     let ffmpeg_path = tool_dir.join("ffmpeg.exe");
@@ -1505,6 +1612,8 @@ fn compress_video_after_download(
     }
 
     let preset_norm = normalize_compress_preset(Some(preset));
+    let codec_norm = normalize_compress_codec(Some(codec));
+    let use_h265 = codec_norm == "h265";
     let mb_norm = target_mb.clamp(2, 10240);
     let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
     let stem = input_path
@@ -1515,8 +1624,13 @@ fn compress_video_after_download(
     let ts = now_secs();
     let tmp_out = parent.join(format!("{}_cmp_tmp_{}.mp4", stem, ts));
     let bak = parent.join(format!("{}_cmp_bak_{}", stem, ts));
-    let has_audio = probe_has_audio_stream(&ffprobe_path, input_path);
+    let probed_meta = probe_video_meta(&ffprobe_path, input_path).unwrap_or_default();
+    let has_audio = probed_meta.acodec.is_some() || probe_has_audio_stream(&ffprobe_path, input_path);
     let orig_mb = (orig_bytes as f64) / (1024.0 * 1024.0);
+    let mut adj_notes: Vec<String> = Vec::new();
+    if use_h265 {
+        adj_notes.push("H.265".to_string());
+    }
 
     if preset_norm == "target_mb" {
         let target_bytes = (mb_norm as u64).saturating_mul(1024 * 1024);
@@ -1528,64 +1642,100 @@ fn compress_video_after_download(
         }
         let dur = probe_duration_secs(&ffprobe_path, input_path)
             .ok_or_else(|| "Video süresi okunamadı (ffprobe).".to_string())?;
-        let total_kbps = ((mb_norm as f64) * 8192.0 * 0.94) / dur;
+        let total_kbps = ((mb_norm as f64) * 8192.0 * 0.93) / dur;
         let audio_kbps: u32 = if !has_audio {
             0
-        } else if total_kbps >= 900.0 {
+        } else if total_kbps >= 1200.0 {
             128
-        } else if total_kbps >= 350.0 {
+        } else if total_kbps >= 600.0 {
             96
-        } else {
+        } else if total_kbps >= 280.0 {
             64
+        } else {
+            48
         };
-        let video_kbps = (total_kbps - audio_kbps as f64).floor().max(80.0) as u32;
+        let video_kbps = (total_kbps - audio_kbps as f64).floor().max(50.0) as u32;
         let maxrate_kbps = ((video_kbps as f64) * 1.25).round() as u32;
         let bufsize_kbps = video_kbps.saturating_mul(2);
+
+        let (scale_cap, fps_cap, enc_preset, eff_bpp) = plan_target_mb_encode(
+            probed_meta.width,
+            probed_meta.height,
+            probed_meta.fps,
+            video_kbps,
+            &codec_norm,
+        );
+        let vf_filter = build_even_scale_filter(scale_cap, probed_meta.width, probed_meta.height);
+        if let Some(sc) = scale_cap {
+            adj_notes.push(format!("{}p", sc));
+        }
+        if let Some(fc) = fps_cap {
+            adj_notes.push(format!("{}fps", fc));
+        }
+        if enc_preset == "slow" {
+            adj_notes.push("kalite modu".to_string());
+        }
+        append_log(
+            "INFO",
+            &format!(
+                "[cmp] hedef={}MB dur={:.1}s {}x{}@{:.1}fps -> {}k video / {}k audio codec={} scale={:?} fps={:?} preset={} eff_bpp={:.3}",
+                mb_norm, dur, probed_meta.width, probed_meta.height, probed_meta.fps,
+                video_kbps, audio_kbps, codec_norm, scale_cap, fps_cap, enc_preset, eff_bpp
+            ),
+        );
+
         let pass_prefix = std::env::temp_dir().join(format!("sipsak_pass_{}_{}", job_id, ts));
         let pass_log_str = pass_prefix.to_string_lossy().to_string();
         let cleanup_pass = || {
             let _ = fs::remove_file(format!("{}-0.log", pass_log_str));
             let _ = fs::remove_file(format!("{}-0.log.mbtree", pass_log_str));
+            let _ = fs::remove_file(format!("{}.log", pass_log_str));
+            let _ = fs::remove_file(format!("{}.log.cutree", pass_log_str));
         };
 
+        let codec_label = if use_h265 { "H.265" } else { "H.264" };
         update_job_progress(
             app,
             bridge,
             queue,
             job_id,
-            &format!("Video sıkıştırılıyor ({} MB • 1/2)...", mb_norm),
+            &format!("Sıkıştırılıyor ({} MB {} • 1/2)...", mb_norm, codec_label),
             98.0,
             "-",
             "-",
             true,
         );
         let mut p1 = silent_cmd(&ffmpeg_path);
-        p1.arg("-y").arg("-i").arg(input_path).args([
-            "-map",
-            "0:v:0",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-b:v",
-            &format!("{}k", video_kbps),
-            "-maxrate",
-            &format!("{}k", maxrate_kbps),
-            "-bufsize",
-            &format!("{}k", bufsize_kbps),
-            "-pix_fmt",
-            "yuv420p",
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-pass",
-            "1",
-            "-passlogfile",
-            &pass_log_str,
-            "-an",
-            "-f",
-            "null",
-            "NUL",
-        ]);
+        p1.arg("-y").arg("-i").arg(input_path).args(["-map", "0:v:0"]);
+        if use_h265 {
+            let x265_p1 = format!("pass=1:stats={}:log-level=error", pass_log_str.replace('\\', "/").replace(':', "\\:"));
+            p1.args([
+                "-c:v", "libx265",
+                "-preset", enc_preset,
+                "-b:v", &format!("{}k", video_kbps),
+                "-maxrate", &format!("{}k", maxrate_kbps),
+                "-bufsize", &format!("{}k", bufsize_kbps),
+                "-x265-params", &x265_p1,
+                "-pix_fmt", "yuv420p",
+                "-vf", &vf_filter,
+            ]);
+        } else {
+            p1.args([
+                "-c:v", "libx264",
+                "-preset", enc_preset,
+                "-b:v", &format!("{}k", video_kbps),
+                "-maxrate", &format!("{}k", maxrate_kbps),
+                "-bufsize", &format!("{}k", bufsize_kbps),
+                "-pix_fmt", "yuv420p",
+                "-vf", &vf_filter,
+                "-pass", "1",
+                "-passlogfile", &pass_log_str,
+            ]);
+        }
+        if let Some(fc) = fps_cap {
+            p1.args(["-r", &fc.to_string()]);
+        }
+        p1.args(["-an", "-f", "null", "NUL"]);
         let (ok1, err1) = match run_ffmpeg_cancellable(p1, queue, job_id) {
             Ok(r) => r,
             Err(e) => {
@@ -1603,37 +1753,43 @@ fn compress_video_after_download(
             bridge,
             queue,
             job_id,
-            &format!("Video sıkıştırılıyor ({} MB • 2/2)...", mb_norm),
+            &format!("Sıkıştırılıyor ({} MB {} • 2/2)...", mb_norm, codec_label),
             99.0,
             "-",
             "-",
             true,
         );
         let mut p2 = silent_cmd(&ffmpeg_path);
-        p2.arg("-y").arg("-i").arg(input_path).args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-b:v",
-            &format!("{}k", video_kbps),
-            "-maxrate",
-            &format!("{}k", maxrate_kbps),
-            "-bufsize",
-            &format!("{}k", bufsize_kbps),
-            "-pix_fmt",
-            "yuv420p",
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-pass",
-            "2",
-            "-passlogfile",
-            &pass_log_str,
-        ]);
+        p2.arg("-y").arg("-i").arg(input_path).args(["-map", "0:v:0", "-map", "0:a:0?"]);
+        if use_h265 {
+            let x265_p2 = format!("pass=2:stats={}:log-level=error", pass_log_str.replace('\\', "/").replace(':', "\\:"));
+            p2.args([
+                "-c:v", "libx265",
+                "-tag:v", "hvc1",
+                "-preset", enc_preset,
+                "-b:v", &format!("{}k", video_kbps),
+                "-maxrate", &format!("{}k", maxrate_kbps),
+                "-bufsize", &format!("{}k", bufsize_kbps),
+                "-x265-params", &x265_p2,
+                "-pix_fmt", "yuv420p",
+                "-vf", &vf_filter,
+            ]);
+        } else {
+            p2.args([
+                "-c:v", "libx264",
+                "-preset", enc_preset,
+                "-b:v", &format!("{}k", video_kbps),
+                "-maxrate", &format!("{}k", maxrate_kbps),
+                "-bufsize", &format!("{}k", bufsize_kbps),
+                "-pix_fmt", "yuv420p",
+                "-vf", &vf_filter,
+                "-pass", "2",
+                "-passlogfile", &pass_log_str,
+            ]);
+        }
+        if let Some(fc) = fps_cap {
+            p2.args(["-r", &fc.to_string()]);
+        }
         if has_audio {
             p2.args(["-c:a", "aac", "-b:a", &format!("{}k", audio_kbps)]);
         }
@@ -1657,36 +1813,40 @@ fn compress_video_after_download(
             "crf32" => "32",
             _ => "28",
         };
+        let codec_label = if use_h265 { "H.265" } else { "H.264" };
         update_job_progress(
             app,
             bridge,
             queue,
             job_id,
-            &format!("Video sıkıştırılıyor (CRF {})...", crf),
+            &format!("Video sıkıştırılıyor ({} CRF {})...", codec_label, crf),
             98.0,
             "-",
             "-",
             true,
         );
         let mut cmd = silent_cmd(&ffmpeg_path);
-        cmd.arg("-y").arg("-i").arg(input_path).args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            crf,
-            "-pix_fmt",
-            "yuv420p",
-            "-profile:v",
-            "high",
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        ]);
+        cmd.arg("-y").arg("-i").arg(input_path).args(["-map", "0:v:0", "-map", "0:a:0?"]);
+        if use_h265 {
+            cmd.args([
+                "-c:v", "libx265",
+                "-tag:v", "hvc1",
+                "-preset", "medium",
+                "-crf", crf,
+                "-x265-params", "log-level=error",
+                "-pix_fmt", "yuv420p",
+                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            ]);
+        } else {
+            cmd.args([
+                "-c:v", "libx264",
+                "-preset", "medium",
+                "-crf", crf,
+                "-pix_fmt", "yuv420p",
+                "-profile:v", "high",
+                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            ]);
+        }
         if has_audio {
             cmd.args(["-c:a", "aac", "-b:a", "128k"]);
         }
@@ -1729,9 +1889,14 @@ fn compress_video_after_download(
                 let _ = fs::remove_file(input_path);
             }
             let _ = fs::remove_file(&bak);
+            let adj_suffix = if adj_notes.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", adj_notes.join(" • "))
+            };
             Ok((
                 final_out,
-                format!("Sıkıştırıldı ({:.1} MB → {:.1} MB)", orig_mb, new_mb),
+                format!("Sıkıştırıldı ({:.1} MB → {:.1} MB{})", orig_mb, new_mb, adj_suffix),
             ))
         }
         Err(e) => {
@@ -1766,6 +1931,7 @@ fn run_download_local(
                     &path,
                     &opts.compress_preset,
                     opts.compress_target_mb,
+                    &opts.compress_codec,
                 ) {
                     Ok((_, note)) => {
                         append_log("INFO", &format!("[{}] (#{}) {}", opts.source, job_id, note));
@@ -3113,6 +3279,7 @@ fn start_local_bridge(
                         compress_enabled: req.compress_enabled.unwrap_or(false),
                         compress_preset: normalize_compress_preset(req.compress_preset.as_deref()),
                         compress_target_mb: normalize_compress_mb(req.compress_target_mb),
+                        compress_codec: normalize_compress_codec(req.compress_codec.as_deref()),
                         source: req.source,
                     };
 
@@ -3300,6 +3467,9 @@ async fn fetch_video_info(url: String) -> Result<VideoPreview, String> {
             .unwrap_or_default();
 
         let mut q_set: BTreeSet<u32> = BTreeSet::new();
+        let mut max_w: u32 = v.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let mut max_h: u32 = v.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let mut max_fps: f64 = v.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0);
         if let Some(formats) = v.get("formats").and_then(|x| x.as_array()) {
             for f in formats {
                 let vcodec = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");
@@ -3308,6 +3478,14 @@ async fn fetch_video_info(url: String) -> Result<VideoPreview, String> {
                 }
                 let w = f.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
                 let h = f.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                let fps_v = f.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                if fps_v > max_fps && fps_v <= 240.0 {
+                    max_fps = fps_v;
+                }
+                if (w as u64) * (h as u64) > (max_w as u64) * (max_h as u64) {
+                    max_w = w;
+                    max_h = h;
+                }
                 let short = match (w, h) {
                     (0, hh) => hh,
                     (ww, 0) => ww,
@@ -3359,6 +3537,9 @@ async fn fetch_video_info(url: String) -> Result<VideoPreview, String> {
             thumbnail,
             is_live,
             qualities,
+            width: max_w,
+            height: max_h,
+            fps: if max_fps > 1.0 { max_fps } else { 30.0 },
             subtitles,
         })
     })
@@ -3389,6 +3570,7 @@ fn enqueue_download(
         compress_enabled: req.compress_enabled.unwrap_or(false),
         compress_preset: normalize_compress_preset(req.compress_preset.as_deref()),
         compress_target_mb: normalize_compress_mb(req.compress_target_mb),
+        compress_codec: normalize_compress_codec(req.compress_codec.as_deref()),
         source: req.source.unwrap_or_else(|| "uygulama".to_string()),
     };
     let (item, _) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, false)?;
@@ -3893,6 +4075,10 @@ async fn download_local(
     sub_lang: Option<String>,
     sub_mode: Option<String>,
     sub_auto: Option<bool>,
+    compress_enabled: Option<bool>,
+    compress_preset: Option<String>,
+    compress_target_mb: Option<f64>,
+    compress_codec: Option<String>,
     title: Option<String>,
     thumbnail: Option<String>,
 ) -> Result<String, String> {
@@ -3909,9 +4095,10 @@ async fn download_local(
         sub_lang: sub_lang.unwrap_or_default(),
         sub_mode: sub_mode.unwrap_or_else(|| "none".to_string()),
         sub_auto: sub_auto.unwrap_or(false),
-        compress_enabled: false,
-        compress_preset: "crf28".to_string(),
-        compress_target_mb: 50,
+        compress_enabled: compress_enabled.unwrap_or(false),
+        compress_preset: normalize_compress_preset(compress_preset.as_deref()),
+        compress_target_mb: normalize_compress_mb(compress_target_mb),
+        compress_codec: normalize_compress_codec(compress_codec.as_deref()),
         source: "uygulama".to_string(),
     };
     let (_item, rx_opt) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, true)?;

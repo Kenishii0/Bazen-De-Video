@@ -584,10 +584,41 @@
 
   .compress-grid {
     display: grid;
-    grid-template-columns: 1.4fr 1fr auto;
+    grid-template-columns: 1.35fr 1fr 0.85fr;
     gap: 12px;
     align-items: end;
   }
+  .cmp-quality-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: var(--r-btn);
+    border: 1px solid var(--border);
+    background: var(--input);
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+  .cmp-quality-box.good { border-color: rgba(95, 211, 163, 0.45); background: rgba(95, 211, 163, 0.08); color: #b7f5d8; }
+  .cmp-quality-box.mid  { border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08); color: #fde68a; }
+  .cmp-quality-box.bad  { border-color: rgba(248, 113, 113, 0.55); background: rgba(248, 113, 113, 0.10); color: #fecaca; }
+  .cmp-quality-box.high { border-color: rgba(122, 167, 255, 0.42); background: rgba(122, 167, 255, 0.08); color: #cfe0ff; }
+  .cmp-quality-text b { color: inherit; font-weight: 700; }
+  .cmp-apply-btn {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .cmp-apply-btn:hover { background: rgba(255, 255, 255, 0.1); }
 
   /* Butonlar */
   .btn {
@@ -939,15 +970,22 @@
             </select>
           </div>
 
-          <div id="cmp-mb-wrap" class="hidden">
-            <label class="fld">Hedef Boyut (MB)</label>
-            <input type="number" id="cmp-target-mb" class="std-input" min="2" max="10240" step="1" value="50" />
+          <div>
+            <label class="fld">Kodek</label>
+            <select id="cmp-codec" onchange="updateCompressEstimate()">
+              <option value="h264" selected>H.264 (En uyumlu)</option>
+              <option value="h265">H.265 (Daha net / küçük)</option>
+            </select>
           </div>
 
-          <label class="switch-label" style="font-weight:600;font-size:13px;padding-bottom:8px;">
-            <input type="checkbox" id="cmp-keep-orig" />
-            <span>Orijinal dosyayı da sakla</span>
-          </label>
+          <div id="cmp-mb-wrap" class="hidden">
+            <label class="fld">Hedef Boyut (MB)</label>
+            <input type="number" id="cmp-target-mb" class="std-input" min="2" max="10240" step="1" value="50" oninput="updateCompressEstimate()" />
+          </div>
+        </div>
+        <div id="cmp-quality-box" class="cmp-quality-box hidden">
+          <span class="cmp-quality-text" id="cmp-quality-text"></span>
+          <button type="button" class="cmp-apply-btn hidden" id="cmp-apply-rec-btn" onclick="applyRecommendedMb()"></button>
         </div>
       </div>
 
@@ -1149,6 +1187,10 @@ async function callTauri(cmd, args = {}) {
 let mode = 'video';
 let pendingUpdateUrl = null;
 let activeCompressJobId = null;
+let currentPreview = null;
+let previewTimer = null;
+let lastPreviewUrl = '';
+let lastRecommendedMb = null;
 
 /* --- Tema & Renk Özelleştirme --- */
 const THEME_KEY = 'bdv_theme_cfg_v1';
@@ -1231,7 +1273,147 @@ function initThemeUI() {
   applyThemeCfg(loadThemeCfg());
 }
 
-/* --- Sıkıştırma UI Yardımcıları --- */
+/* --- Sıkıştırma UI Yardımcıları & Canlı MB Kalite Tahmini --- */
+function formatDuration(secs) {
+  const s = Math.max(0, Math.round(Number(secs || 0)));
+  if (!s) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+function getEffectiveVideoSpecs() {
+  const qSel = document.getElementById('quality')?.value || '1080';
+  const fSel = document.getElementById('fps')?.value || 'best';
+  const pw = Number(currentPreview?.width || 0);
+  const ph = Number(currentPreview?.height || 0);
+  const pDur = Number(currentPreview?.duration || 0);
+  const pFps = Number(currentPreview?.fps || 30);
+
+  let shortSide = ph > 0 && pw > 0 ? Math.min(pw, ph) : (pw || ph || 1080);
+  let longSide = ph > 0 && pw > 0 ? Math.max(pw, ph) : Math.round(shortSide * 16 / 9);
+  if (/^\d+$/.test(qSel)) {
+    const cap = Number(qSel);
+    if (cap < shortSide) {
+      const r = cap / shortSide;
+      shortSide = cap;
+      longSide = Math.round(longSide * r);
+    }
+  }
+  const fps = /^\d+$/.test(fSel) ? Math.min(pFps, Number(fSel)) : pFps;
+  return { dur: pDur, w: Math.max(16, longSide), h: Math.max(16, shortSide), fps: Math.max(1, fps) };
+}
+
+function computeMbEstimate() {
+  const targetMb = Math.max(2, Number(document.getElementById('cmp-target-mb')?.value || 50));
+  const codec = document.getElementById('cmp-codec')?.value || 'h264';
+  const specs = getEffectiveVideoSpecs();
+  if (!specs.dur || specs.dur < 1) return null;
+
+  const totalKbps = (targetMb * 8192 * 0.93) / specs.dur;
+  const audioKbps = totalKbps >= 1200 ? 128 : totalKbps >= 600 ? 96 : totalKbps >= 280 ? 64 : 48;
+  const videoKbps = Math.max(50, totalKbps - audioKbps);
+  const effMult = codec === 'h265' ? 1.55 : 1.0;
+  const calcBpp = (w, h, fps) => (videoKbps * 1000 * effMult) / (w * h * fps);
+
+  const origShort = Math.min(specs.w, specs.h);
+  let adjShort = origShort;
+  let adjFps = specs.fps;
+  let effBpp = calcBpp(specs.w, specs.h, specs.fps);
+  const adjustments = [];
+
+  if (effBpp < 0.045 && adjFps > 35) {
+    adjFps = 30;
+    effBpp = calcBpp(specs.w, specs.h, adjFps);
+    adjustments.push('30fps');
+  }
+  for (const cap of [720, 540, 480, 360]) {
+    if (effBpp >= 0.045) break;
+    if (origShort > cap && adjShort > cap) {
+      const r = cap / origShort;
+      adjShort = cap;
+      effBpp = calcBpp(specs.w * r, specs.h * r, adjFps);
+    }
+  }
+  if (adjShort < origShort) adjustments.unshift(`${adjShort}p`);
+
+  const recLowKbps = (specs.w * specs.h * specs.fps * 0.075) / (1000 * effMult) + 96;
+  const recHighKbps = (specs.w * specs.h * specs.fps * 0.13) / (1000 * effMult) + 128;
+  const recMinMb = Math.max(2, Math.ceil((recLowKbps * specs.dur) / (8192 * 0.93)));
+  const recMaxMb = Math.max(recMinMb + 1, Math.ceil((recHighKbps * specs.dur) / (8192 * 0.93)));
+
+  return { targetMb, codec, specs, videoKbps: Math.round(videoKbps), audioKbps, effBpp, origBpp: calcBpp(specs.w, specs.h, specs.fps), adjustments, recMinMb, recMaxMb };
+}
+
+function updateCompressEstimate() {
+  const box = document.getElementById('cmp-quality-box');
+  const txt = document.getElementById('cmp-quality-text');
+  const recBtn = document.getElementById('cmp-apply-rec-btn');
+  if (!box || !txt || !recBtn) return;
+
+  const enabled = mode === 'video' && Boolean(document.getElementById('cmp-enabled')?.checked);
+  const preset = document.getElementById('cmp-preset')?.value || 'crf28';
+  const codec = document.getElementById('cmp-codec')?.value || 'h264';
+  const codecLabel = codec === 'h265' ? 'H.265' : 'H.264';
+
+  if (!enabled || preset !== 'target_mb') {
+    if (enabled && preset !== 'target_mb') {
+      box.className = 'cmp-quality-box';
+      recBtn.classList.add('hidden');
+      const note = preset === 'crf23' ? 'yüksek kalite' : preset === 'crf32' ? 'küçük boyut' : 'dengeli';
+      txt.innerHTML = `<b>${codecLabel} ${preset.toUpperCase()}</b> seçili (${note}). Kesin boyut sınırı için <b>Hedef boyut (MB)</b> seç.`;
+      box.classList.remove('hidden');
+    } else {
+      box.classList.add('hidden');
+    }
+    return;
+  }
+
+  const est = computeMbEstimate();
+  if (!est) {
+    box.className = 'cmp-quality-box';
+    recBtn.classList.add('hidden');
+    txt.innerHTML = 'Canlı kalite tahmini ve önerilen MB aralığı için geçerli bir video linki yapıştır.';
+    box.classList.remove('hidden');
+    return;
+  }
+
+  const adjStr = est.adjustments.length ? ` • Otomatik: <b>${est.adjustments.join(' / ')}</b>` : '';
+  const metaStr = `(~${est.videoKbps} kbps video, ${est.audioKbps} kbps ses${adjStr})`;
+  lastRecommendedMb = est.recMinMb;
+
+  if (est.origBpp < 0.035 && est.effBpp < 0.045) {
+    box.className = 'cmp-quality-box bad';
+    txt.innerHTML = `<b>Kalite uyarısı: Çok kötü / çamurlu olabilir.</b> ${est.targetMb} MB bu süre (${formatDuration(est.specs.dur)}) için çok düşük ${metaStr}. Önerilen: <b>${est.recMinMb}–${est.recMaxMb} MB</b>${codec === 'h264' ? ' veya <b>H.265</b> seç' : ''}.`;
+    recBtn.textContent = `${est.recMinMb} MB yap`;
+    recBtn.classList.remove('hidden');
+  } else if (est.origBpp < 0.065 || est.effBpp < 0.065) {
+    box.className = 'cmp-quality-box mid';
+    txt.innerHTML = `<b>Orta / düşük kalite.</b> Hareketli sahnelerde hafif yumuşama olabilir ${metaStr}. Daha net sonuç için önerilen: <b>${est.recMinMb}–${est.recMaxMb} MB</b>.`;
+    recBtn.textContent = `${est.recMinMb} MB yap`;
+    recBtn.classList.remove('hidden');
+  } else if (est.origBpp >= 0.16) {
+    box.className = 'cmp-quality-box high';
+    txt.innerHTML = `<b>Çok yüksek kalite (geniş boyut).</b> ${metaStr} — ${est.recMinMb}–${est.recMaxMb} MB civarı da oldukça net olur.`;
+    recBtn.classList.add('hidden');
+  } else {
+    box.className = 'cmp-quality-box good';
+    txt.innerHTML = `<b>İyi kalite.</b> ${est.targetMb} MB bu video (${formatDuration(est.specs.dur)}) için dengeli ve net ${metaStr}.`;
+    recBtn.classList.add('hidden');
+  }
+  box.classList.remove('hidden');
+}
+
+function applyRecommendedMb() {
+  if (!lastRecommendedMb) return;
+  const inp = document.getElementById('cmp-target-mb');
+  if (inp) {
+    inp.value = String(lastRecommendedMb);
+    updateCompressEstimate();
+  }
+}
+
 function toggleCompressOpts() {
   const enabled = mode === 'video' && Boolean(document.getElementById('cmp-enabled')?.checked);
   document.getElementById('cmp-opts')?.classList.toggle('hidden', !enabled);
@@ -1240,6 +1422,56 @@ function toggleCompressOpts() {
 function toggleTargetMb() {
   const preset = document.getElementById('cmp-preset')?.value;
   document.getElementById('cmp-mb-wrap')?.classList.toggle('hidden', preset !== 'target_mb');
+  updateCompressEstimate();
+}
+
+function schedulePreviewFetch(immediate = false) {
+  clearTimeout(previewTimer);
+  const raw = (document.getElementById('url')?.value || '').trim();
+  if (!/^https?:\/\//i.test(raw)) {
+    currentPreview = null;
+    lastPreviewUrl = '';
+    updateCompressEstimate();
+    return;
+  }
+  if (raw === lastPreviewUrl && currentPreview) return;
+  previewTimer = setTimeout(() => fetchPreview(raw), immediate ? 0 : 480);
+}
+
+async function fetchPreview(urlVal) {
+  lastPreviewUrl = urlVal;
+  const titleEl = document.getElementById('preview-title');
+  const metaEl = document.getElementById('preview-meta');
+  const thumbEl = document.getElementById('preview-thumb');
+  if (titleEl) titleEl.textContent = 'Video bilgisi alınıyor...';
+  if (metaEl) metaEl.textContent = 'Süre ve çözünürlük okunuyor...';
+  try {
+    const info = await callTauri('fetch_video_info', { url: urlVal });
+    if ((document.getElementById('url')?.value || '').trim() !== urlVal) return;
+    currentPreview = info;
+    if (titleEl) titleEl.textContent = info.title || 'Başlıksız Video';
+    const parts = [];
+    if (info.uploader) parts.push(info.uploader);
+    if (info.duration) parts.push(formatDuration(info.duration));
+    if (info.width && info.height) parts.push(`${Math.min(info.width, info.height)}p`);
+    if (info.fps && info.fps > 1) parts.push(`${Math.round(info.fps)} FPS`);
+    if (metaEl) metaEl.textContent = parts.join(' • ') || info.platform || 'Hazır';
+    if (thumbEl && info.thumbnail) {
+      thumbEl.innerHTML = '';
+      const img = document.createElement('img');
+      img.src = info.thumbnail;
+      img.alt = '';
+      img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+      thumbEl.appendChild(img);
+    }
+    updateCompressEstimate();
+  } catch (e) {
+    if ((document.getElementById('url')?.value || '').trim() !== urlVal) return;
+    currentPreview = null;
+    if (titleEl) titleEl.textContent = 'Önizleme alınamadı';
+    if (metaEl) metaEl.textContent = String(e).slice(0, 120);
+    updateCompressEstimate();
+  }
 }
 function formatBytes(bytes) {
   const n = Number(bytes || 0);
@@ -1302,6 +1534,9 @@ if (window.__TAURI__?.event?.listen) {
 (async () => {
   initThemeUI();
   toggleCompressOpts();
+  document.getElementById('url')?.addEventListener('input', () => schedulePreviewFetch(false));
+  document.getElementById('quality')?.addEventListener('change', updateCompressEstimate);
+  document.getElementById('fps')?.addEventListener('change', updateCompressEstimate);
   try {
     const v = await callTauri('get_app_version');
     document.getElementById('ver-label').textContent = `v${v}`;
@@ -1462,7 +1697,10 @@ function addHistoryItem(label, metaText) {
 async function pasteUrl() {
   try {
     const t = await navigator.clipboard.readText();
-    if (t) document.getElementById('url').value = t.trim();
+    if (t) {
+      document.getElementById('url').value = t.trim();
+      schedulePreviewFetch(true);
+    }
   } catch { document.getElementById('url').focus(); }
 }
 
@@ -1506,7 +1744,7 @@ async function downloadLocal() {
 
   const wantCompress = mode === 'video' && Boolean(document.getElementById('cmp-enabled')?.checked);
   const preset = document.getElementById('cmp-preset')?.value || 'crf28';
-  const keepOriginal = Boolean(document.getElementById('cmp-keep-orig')?.checked);
+  const codec = document.getElementById('cmp-codec')?.value || 'h264';
   const targetMb = Number(document.getElementById('cmp-target-mb')?.value || 50);
 
   btn.disabled = true;
@@ -1517,56 +1755,30 @@ async function downloadLocal() {
 
   document.getElementById('queue-empty').classList.add('hidden');
   document.getElementById('dl-prog').classList.remove('hidden');
-  document.getElementById('dl-stage').textContent = urlVal || 'Başlatılıyor...';
+  document.getElementById('dl-stage').textContent = currentPreview?.title || urlVal || 'Başlatılıyor...';
   meta.className = 'queue-meta'; meta.textContent = '%0';
   fill.className = 'progress-fill'; fill.style.width = '0%';
 
   try {
     const q = mode === 'gif' ? document.getElementById('gif-quality').value : document.getElementById('quality').value;
-    const msg = await callTauri('download_local', {
+    const finalMsg = await callTauri('download_local', {
       url: urlVal,
       format: mode,
       quality: q,
       fps: document.getElementById('fps').value,
-      bitrate: document.getElementById('bitrate').value
+      bitrate: document.getElementById('bitrate').value,
+      compressEnabled: wantCompress,
+      compressPreset: preset,
+      compressTargetMb: targetMb,
+      compressCodec: codec,
+      title: currentPreview?.title || null,
+      thumbnail: currentPreview?.thumbnail || null
     });
-
-    let finalMsg = msg;
-    const filePath = extractFilePathFromMsg(msg);
-
-    if (wantCompress && filePath) {
-      const jobId = `cmp_${Date.now()}`;
-      activeCompressJobId = jobId;
-      btn.textContent = 'Sıkıştırılıyor...';
-      cbtn?.classList.remove('hidden');
-      if (cbtn) cbtn.disabled = false;
-
-      const cmpMode = preset === 'target_mb' ? 'target_mb' : 'crf';
-      const crfVal = preset === 'crf23' ? 23 : preset === 'crf32' ? 32 : 28;
-
-      try {
-        const res = await callTauri('compress_video_file', {
-          jobId,
-          inputPath: filePath,
-          mode: cmpMode,
-          crf: crfVal,
-          targetMb: cmpMode === 'target_mb' ? targetMb : null,
-          keepOriginal
-        });
-        const sizeSummary = `${formatBytes(res.original_bytes)} → ${formatBytes(res.final_bytes)}`;
-        finalMsg = `${msg} | ${res.message} (${sizeSummary})`;
-      } catch (cmpErr) {
-        finalMsg = `${msg} | Sıkıştırma atlandı (orijinal korundu): ${String(cmpErr)}`;
-      } finally {
-        activeCompressJobId = null;
-        cbtn?.classList.add('hidden');
-      }
-    }
 
     meta.className = 'queue-meta done'; meta.textContent = 'Tamamlandı';
     fill.className = 'progress-fill done'; fill.style.width = '100%';
     st.className = 'status ok'; st.textContent = finalMsg;
-    addHistoryItem(urlVal || 'İndirme', finalMsg);
+    addHistoryItem(currentPreview?.title || urlVal || 'İndirme', finalMsg);
   } catch (e) {
     meta.className = 'queue-meta err'; meta.textContent = 'Hata';
     fill.className = 'progress-fill err';
