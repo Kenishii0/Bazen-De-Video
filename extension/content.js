@@ -1455,19 +1455,66 @@
     return injectedAny;
   }
 
+  const X_LEFT_ARIA_RE = /yan[ıiİI]t|reply|yeniden|repost|retweet|be[ğgĞG]en|like/i;
+  const X_RIGHT_ARIA_RE = /yer\s*[iıİI][şsŞS]aret|bookmark|payla[şsŞS]|share|kaydet|saved/i;
+
+  function isXLeftBtn(btn) {
+    if (!btn) return false;
+    const tid = btn.getAttribute("data-testid") || "";
+    if (/^(reply|retweet|unretweet|like|unlike)$/i.test(tid)) return true;
+    return X_LEFT_ARIA_RE.test(btn.getAttribute("aria-label") || "");
+  }
+
+  function isXRightBtn(btn) {
+    if (!btn) return false;
+    const tid = btn.getAttribute("data-testid") || "";
+    if (/^(bookmark|removeBookmark|share)$/i.test(tid)) return true;
+    return X_RIGHT_ARIA_RE.test(btn.getAttribute("aria-label") || "");
+  }
+
+  function getLowestCommonAncestor(a, b, limit) {
+    const seen = new Set();
+    let cur = a;
+    while (cur && cur !== limit?.parentElement) {
+      seen.add(cur);
+      cur = cur.parentElement;
+    }
+    cur = b;
+    while (cur && cur !== limit?.parentElement) {
+      if (seen.has(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function isHorizontalFlex(el) {
+    if (!el) return false;
+    const st = getComputedStyle(el);
+    return (st.display === "flex" || st.display === "inline-flex") && st.flexDirection !== "column";
+  }
+
   function findXTweetContainerAndGroup(videoEl) {
+    const isActionGroup = (g) => {
+      if (!g) return false;
+      const btns = Array.from(g.querySelectorAll("button"));
+      return btns.some((b) => isXLeftBtn(b) || isXRightBtn(b));
+    };
+
+    const article = videoEl.closest("article");
+    if (article) {
+      const matched = Array.from(article.querySelectorAll('[role="group"]')).filter(isActionGroup);
+      if (matched.length > 0) {
+        return { container: article, group: matched[matched.length - 1] };
+      }
+    }
+
     let cur = videoEl;
     for (let depth = 0; depth < 18 && cur && cur !== document.body; depth++) {
       cur = cur.parentElement;
       if (!cur) break;
-      const group = cur.querySelector('[role="group"]');
-      if (
-        group &&
-        group.querySelector(
-          '[data-testid="reply"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"]'
-        )
-      ) {
-        return { container: cur, group };
+      const matched = Array.from(cur.querySelectorAll('[role="group"]')).filter(isActionGroup);
+      if (matched.length > 0) {
+        return { container: cur, group: matched[matched.length - 1] };
       }
     }
     return null;
@@ -1476,7 +1523,7 @@
   function injectXBar() {
     let injectedAny = false;
     const seenGroups = new Set();
-    const candidates = document.querySelectorAll('video, [data-testid="videoPlayer"]');
+    const candidates = document.querySelectorAll("video");
 
     candidates.forEach((media) => {
       const found = findXTweetContainerAndGroup(media);
@@ -1484,7 +1531,7 @@
       const { container, group } = found;
       if (seenGroups.has(group)) return;
       seenGroups.add(group);
-      if (group.querySelector("[data-bdv-injected], .bdv-x-icon")) {
+      if (group.querySelector("[data-bdv-injected], .bdv-x-icon") || container.querySelector(".bdv-x-icon")) {
         injectedAny = true;
         return;
       }
@@ -1500,30 +1547,75 @@
         return cleanXStatusUrl(anyStatus?.href || (location.pathname.includes("/status/") ? location.href : ""));
       };
 
-      const videoNode = media.tagName === "VIDEO" ? media : media.querySelector("video");
       const wrap = createButton(getTweetUrl, {
         compact: true,
         iconOnly: true,
-        isGif: isGifMedia(videoNode),
+        isGif: isGifMedia(media),
         extraClass: "bdv-x-icon",
       });
 
-      const rightGroupBtn = group.querySelector(
-        '[data-testid="bookmark"], [data-testid="removeBookmark"], button[aria-label*="Share" i], button[aria-label*="Paylaş" i], [data-testid="share"]'
-      );
+      const leftBtns = Array.from(group.querySelectorAll("button")).filter(isXLeftBtn);
+      let rightBtns = Array.from(group.querySelectorAll("button")).filter(isXRightBtn);
+      if (rightBtns.length === 0) {
+        const gRect = group.getBoundingClientRect();
+        rightBtns = Array.from(container.querySelectorAll("button")).filter((b) => {
+          if (!isXRightBtn(b)) return false;
+          const bRect = b.getBoundingClientRect();
+          return gRect.height === 0 || bRect.height === 0 || Math.abs(bRect.top - gRect.top) < 40;
+        });
+      }
+
       let placed = false;
-      if (rightGroupBtn) {
-        const directParent = rightGroupBtn.parentElement;
-        if (directParent && directParent !== group && directParent.parentElement === group) {
-          group.insertBefore(wrap, directParent);
-          placed = true;
-        } else if (directParent) {
-          directParent.insertBefore(wrap, rightGroupBtn);
-          placed = true;
+      if (rightBtns.length > 0 && leftBtns.length > 0) {
+        const targetRight = rightBtns[0];
+        const lastLeft = leftBtns[leftBtns.length - 1];
+        const row = getLowestCommonAncestor(lastLeft, targetRight, container) || group;
+
+        let leftCell = lastLeft;
+        while (leftCell.parentElement && leftCell.parentElement !== row) leftCell = leftCell.parentElement;
+
+        let rightCell = targetRight;
+        while (rightCell.parentElement && rightCell.parentElement !== row) rightCell = rightCell.parentElement;
+
+        if (rightCell.parentElement === row && leftCell.parentElement === row && rightCell !== leftCell) {
+          let beforeNode = rightCell;
+          while (
+            beforeNode.previousElementSibling &&
+            beforeNode.previousElementSibling !== leftCell &&
+            beforeNode.previousElementSibling.querySelector("button") &&
+            !Array.from(beforeNode.previousElementSibling.querySelectorAll("button")).some(isXLeftBtn)
+          ) {
+            beforeNode = beforeNode.previousElementSibling;
+          }
+
+          if (beforeNode === rightCell) {
+            let inner = rightCell;
+            while (
+              inner.children.length === 1 &&
+              inner.firstElementChild.tagName !== "BUTTON" &&
+              inner.firstElementChild.querySelector("button")
+            ) {
+              inner = inner.firstElementChild;
+            }
+            if (inner.querySelectorAll("button").length >= 2 && isHorizontalFlex(inner)) {
+              inner.insertBefore(wrap, inner.firstElementChild);
+              placed = true;
+            }
+          }
+          if (!placed && beforeNode.parentElement === row) {
+            row.insertBefore(wrap, beforeNode);
+            placed = true;
+          }
         }
       }
+
       if (!placed) {
-        group.appendChild(wrap);
+        const lastChild = group.lastElementChild;
+        if (lastChild && lastChild.querySelectorAll("button").length >= 2 && isHorizontalFlex(lastChild)) {
+          lastChild.insertBefore(wrap, lastChild.firstElementChild);
+        } else {
+          group.appendChild(wrap);
+        }
       }
       injectedAny = true;
     });
