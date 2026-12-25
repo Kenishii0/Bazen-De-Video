@@ -75,6 +75,7 @@
   ];
 
   const SLIDE_SHORTCUTS = [
+    { key: "best", short: "En İyi", presetId: "mp4_best", kind: "best", title: "En iyi kalite MP4 indir" },
     { key: "2160", short: "4K", presetId: "mp4_2160", kind: "video", title: "4K (2160p) MP4 indir" },
     { key: "1080", short: "1080p", presetId: "mp4_1080", kind: "video", title: "1080p MP4 indir" },
     { key: "720", short: "720p", presetId: "mp4_720", kind: "video", title: "720p MP4 indir" },
@@ -1006,6 +1007,7 @@
     let slideFocusTimer = null;
     let lastQualUrl = "";
     let slideChips = [];
+    let lastChipSig = "";
 
     if (canEverSlide) {
       slideTray = document.createElement("div");
@@ -1040,7 +1042,7 @@
 
     function estimateTrayNeed() {
       const n = Math.max(2, slideChips.length || 4);
-      return n * 48 + 26;
+      return n * 52 + 28;
     }
 
     function canSlideNow() {
@@ -1053,7 +1055,7 @@
       const isOpen = wrap.classList.contains("bdv-slide-open");
       const openTrayW = isOpen ? (slideInner?.scrollWidth || 0) : 0;
       const btnLeft = btn.getBoundingClientRect().left;
-      const neededW = Math.max(150, Math.min(285, openTrayW || estimateTrayNeed()));
+      const neededW = Math.max(150, Math.min(340, openTrayW || estimateTrayNeed()));
 
       if (btnLeft - neededW < 12) return false;
 
@@ -1095,12 +1097,17 @@
     }
 
     function computeVisibleShortcuts(qualEntry) {
+      const targetIsGif = Boolean(isGif || /\.gif(\?|#|$)/i.test(cleanQualityKey(getUrl())));
+      if (targetIsGif) {
+        return SLIDE_SHORTCUTS.filter((item) => item.kind === "best" || item.kind === "gif");
+      }
+
       let availQuals = null;
-      let hasAudio = !isGif;
+      let hasAudio = true;
 
       if (qualEntry?.status === "ok" && Array.isArray(qualEntry.qualities)) {
         availQuals = new Set(qualEntry.qualities);
-        hasAudio = !isGif && qualEntry.hasAudio !== false;
+        hasAudio = qualEntry.hasAudio !== false;
       } else {
         const shortSide = estimateShortSideFromDom(wrap);
         if (shortSide > 0) {
@@ -1115,9 +1122,11 @@
       }
 
       return SLIDE_SHORTCUTS.filter((item) => {
+        if (item.kind === "best") return true;
         if (item.kind === "video") return availQuals.has(Number(item.key));
         if (item.kind === "audio") return hasAudio;
-        return true;
+        if (item.kind === "gif") return false;
+        return false;
       });
     }
 
@@ -1125,6 +1134,12 @@
       if (!slideInner) return;
       const items = computeVisibleShortcuts(qualEntry);
       const isOpen = wrap.classList.contains("bdv-slide-open");
+      const sig = items.map((i) => i.key).join(",");
+      if (sig === lastChipSig && slideChips.length === items.length) {
+        setChipTabStops(isOpen);
+        return;
+      }
+      lastChipSig = sig;
       slideInner.innerHTML = "";
       slideChips = [];
 

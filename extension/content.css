@@ -363,7 +363,10 @@
   -webkit-backdrop-filter: blur(var(--bdv-blur, 10px));
   overflow: hidden;
   vertical-align: middle;
-  transition: background 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: background 0.22s ease, border-color 0.24s ease, box-shadow 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.26);
 }
 
 .bdv-wrap.bdv-sliding-enabled .bdv-btn {
@@ -397,10 +400,11 @@
   pointer-events: none;
   align-items: center;
   height: 100%;
+  will-change: grid-template-columns, opacity;
   transition:
-    grid-template-columns 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.22s ease,
-    visibility 0s linear 0.35s;
+    grid-template-columns 0.32s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.22s cubic-bezier(0.4, 0, 0.2, 1),
+    visibility 0s linear 0.32s;
 }
 .bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-tray {
   grid-template-columns: 1fr;
@@ -408,8 +412,8 @@
   visibility: visible;
   pointer-events: auto;
   transition:
-    grid-template-columns 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.26s ease 0.04s,
+    grid-template-columns 0.42s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1) 0.02s,
     visibility 0s linear 0s;
 }
 
@@ -420,14 +424,17 @@
   flex-direction: row;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   height: 100%;
   padding: 0;
   white-space: nowrap;
-  transition: padding 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateX(12px);
+  will-change: transform;
+  transition: transform 0.30s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-inner {
-  padding: 0 5px 0 8px;
+  transform: translateX(0);
+  transition: transform 0.42s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bdv-slide-sep {
@@ -435,7 +442,7 @@
   height: 18px;
   background: var(--bdv-fg);
   opacity: 0.18;
-  margin-left: 3px;
+  margin: 0 4px 0 3px;
   flex-shrink: 0;
 }
 
@@ -451,7 +458,8 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--bdv-fg);
-  opacity: 0.9;
+  opacity: 0;
+  transform: translateX(6px);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -460,20 +468,48 @@
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background 0.14s ease, opacity 0.14s ease, transform 0.1s ease, border-color 0.14s ease;
+  transition:
+    opacity 0.18s ease,
+    transform 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    background 0.14s ease,
+    border-color 0.14s ease;
 }
-.bdv-slide-chip:hover {
+.bdv-slide-chip:first-child {
+  margin-left: 8px;
+}
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip {
+  opacity: 0.9;
+  transform: translateX(0);
+  transition:
+    opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.34s cubic-bezier(0.16, 1, 0.3, 1),
+    background 0.14s ease,
+    border-color 0.14s ease;
+}
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:nth-last-child(2) { transition-delay: 0.02s, 0.02s, 0s, 0s; }
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:nth-last-child(3) { transition-delay: 0.045s, 0.045s, 0s, 0s; }
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:nth-last-child(4) { transition-delay: 0.07s, 0.07s, 0s, 0s; }
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:nth-last-child(5) { transition-delay: 0.095s, 0.095s, 0s, 0s; }
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:nth-last-child(6) { transition-delay: 0.12s, 0.12s, 0s, 0s; }
+
+.bdv-slide-chip:hover,
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:hover {
   background: var(--bdv-bg-hover);
   opacity: 1;
+  transition-delay: 0s;
 }
-.bdv-slide-chip:focus-visible {
+.bdv-slide-chip:focus-visible,
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:focus-visible {
   outline: 2px solid #7aa7ff;
   outline-offset: 1px;
   background: var(--bdv-bg-hover);
   opacity: 1;
+  transition-delay: 0s;
 }
-.bdv-slide-chip:active {
+.bdv-slide-chip:active,
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-chip:active {
   transform: scale(0.95);
+  transition-delay: 0s;
 }
 
 .bdv-wrap.bdv-site-youtube.bdv-yt-main.bdv-sliding-enabled {
