@@ -346,6 +346,151 @@
 .bdv-btn.bdv-ok { min-width: 112px; background: #14532d !important; border-color: rgba(74, 222, 128, 0.55) !important; color: #ecfdf5 !important; }
 .bdv-btn.bdv-err { min-width: 120px; background: #7f1d1d !important; border-color: rgba(248, 113, 113, 0.55) !important; color: #fef2f2 !important; }
 
+/* Kayan (sliding) hızlı indirme kapsülü — Klasik modda tamamen gizli */
+.bdv-slide-tray { display: none; }
+
+.bdv-wrap.bdv-sliding-enabled {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  flex-shrink: 0 !important;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--bdv-bg);
+  border: 1px solid var(--bdv-border);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(var(--bdv-blur, 10px));
+  -webkit-backdrop-filter: blur(var(--bdv-blur, 10px));
+  overflow: hidden;
+  vertical-align: middle;
+  transition: background 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.bdv-wrap.bdv-sliding-enabled .bdv-btn {
+  height: 100% !important;
+  min-height: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-radius: 999px !important;
+  flex-shrink: 0;
+}
+.bdv-wrap.bdv-sliding-enabled .bdv-btn:hover {
+  background: var(--bdv-bg-hover) !important;
+}
+.bdv-wrap.bdv-sliding-enabled .bdv-btn.bdv-ok {
+  background: #14532d !important;
+  color: #ecfdf5 !important;
+}
+.bdv-wrap.bdv-sliding-enabled .bdv-btn.bdv-err {
+  background: #7f1d1d !important;
+  color: #fef2f2 !important;
+}
+
+.bdv-wrap.bdv-sliding-enabled .bdv-slide-tray {
+  display: grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  align-items: center;
+  height: 100%;
+  transition:
+    grid-template-columns 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease,
+    visibility 0s linear 0.35s;
+}
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-tray {
+  grid-template-columns: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    grid-template-columns 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.26s ease 0.04s,
+    visibility 0s linear 0s;
+}
+
+.bdv-slide-inner {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 3px;
+  height: 100%;
+  padding: 0;
+  white-space: nowrap;
+  transition: padding 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.bdv-wrap.bdv-sliding-enabled.bdv-slide-open .bdv-slide-inner {
+  padding: 0 5px 0 8px;
+}
+
+.bdv-slide-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--bdv-fg);
+  opacity: 0.18;
+  margin-left: 3px;
+  flex-shrink: 0;
+}
+
+.bdv-slide-chip {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--bdv-fg);
+  opacity: 0.9;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, opacity 0.14s ease, transform 0.1s ease, border-color 0.14s ease;
+}
+.bdv-slide-chip:hover {
+  background: var(--bdv-bg-hover);
+  opacity: 1;
+}
+.bdv-slide-chip:focus-visible {
+  outline: 2px solid #7aa7ff;
+  outline-offset: 1px;
+  background: var(--bdv-bg-hover);
+  opacity: 1;
+}
+.bdv-slide-chip:active {
+  transform: scale(0.95);
+}
+
+.bdv-wrap.bdv-site-youtube.bdv-yt-main.bdv-sliding-enabled {
+  height: 40px !important;
+  margin-left: 8px !important;
+}
+.bdv-wrap.bdv-site-youtube.bdv-yt-main.bdv-sliding-enabled .bdv-slide-chip {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+.bdv-wrap.bdv-site-youtube.bdv-yt-main.bdv-sliding-enabled .bdv-btn {
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 18px !important;
+}
+
 .bdv-bar {
   position: absolute;
   left: 0; top: 0; bottom: 0; width: 0%;

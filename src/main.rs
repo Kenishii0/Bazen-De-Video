@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.29";
+const CURRENT_VERSION: &str = "1.12.30";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -303,10 +303,24 @@ struct AppSettings {
     autostart_minimized: bool,
     #[serde(default)]
     ext_setup_done: bool,
+    #[serde(default = "default_button_style")]
+    button_style: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_button_style() -> String {
+    "classic".to_string()
+}
+
+fn normalize_button_style(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("sliding") {
+        "sliding".to_string()
+    } else {
+        "classic".to_string()
+    }
 }
 
 impl Default for AppSettings {
@@ -316,6 +330,7 @@ impl Default for AppSettings {
             autostart: false,
             autostart_minimized: true,
             ext_setup_done: false,
+            button_style: default_button_style(),
         }
     }
 }
@@ -2742,7 +2757,197 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
     let _ = stream.flush();
 }
 
-fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus, queue: SharedQueue) {
+type QualCacheEntry = (std::time::Instant, serde_json::Value);
+static QUAL_CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<String, QualCacheEntry>>> =
+    std::sync::OnceLock::new();
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let h1 = (bytes[i + 1] as char).to_digit(16);
+                let h2 = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(a), Some(b)) = (h1, h2) {
+                    out.push(((a << 4) | b) as u8);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn get_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(percent_decode(v));
+            }
+        }
+    }
+    None
+}
+
+fn probe_video_qualities(raw_url: &str) -> Result<serde_json::Value, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://")) {
+        return Err("Geçersiz link.".to_string());
+    }
+    if is_invalid_ig_collection_url(trimmed) {
+        return Err("Geçersiz Instagram linki.".to_string());
+    }
+    let norm_url = normalize_instagram_url(trimmed);
+    let cache = QUAL_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some((ts, val)) = g.get(&norm_url) {
+            if ts.elapsed().as_secs() < 600 {
+                return Ok(val.clone());
+            }
+        }
+    }
+
+    let dir = find_tool_dir().ok_or_else(|| "Gerekli araçlar bulunamadı.".to_string())?;
+    let ytdlp_path = dir.join("yt-dlp.exe");
+    let deno_opt = find_deno_path(&dir);
+    let cookies_opt = find_cookies_file();
+
+    let mut cmd = silent_cmd(&ytdlp_path);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    cmd.env("PATH", format!("{};{}", dir.display(), old_path));
+    cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.args([
+        "--dump-single-json",
+        "--no-download",
+        "--no-playlist",
+        "--no-warnings",
+        "--skip-download",
+        "--socket-timeout",
+        "8",
+    ]);
+    if let Some(ref deno_path) = deno_opt {
+        cmd.args(["--js-runtimes", &format!("deno:{}", deno_path.display())]);
+    }
+    if let Some(ref cookies_path) = cookies_opt {
+        cmd.arg("--cookies").arg(cookies_path);
+    }
+    cmd.arg(&norm_url);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Kalite alınamadı: {}", e))?;
+    if !output.status.success() {
+        return Err("Kaliteler okunamadı.".to_string());
+    }
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Kalite JSON ayrıştırılamadı.".to_string())?;
+
+    let mut q_set = std::collections::BTreeSet::<u32>::new();
+    let mut has_audio = false;
+    let mut saw_audio_info = false;
+
+    if let Some(formats) = v.get("formats").and_then(|x| x.as_array()) {
+        for f in formats {
+            if let Some(ac) = f.get("acodec").and_then(|x| x.as_str()) {
+                saw_audio_info = true;
+                if ac != "none" && !ac.is_empty() {
+                    has_audio = true;
+                }
+            }
+            let vcodec = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("");
+            if vcodec == "none" {
+                continue;
+            }
+            let w = f.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let h = f.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let short_side = if w > 0 && h > 0 { w.min(h) } else { h.max(w) };
+            if short_side > 0 {
+                if let Some(b) = bucket_resolution(short_side) {
+                    q_set.insert(b);
+                }
+            }
+        }
+    }
+    if q_set.is_empty() {
+        let w = v.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let h = v.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let short_side = if w > 0 && h > 0 { w.min(h) } else { h.max(w) };
+        if short_side > 0 {
+            if let Some(b) = bucket_resolution(short_side) {
+                q_set.insert(b);
+            }
+        }
+    }
+    if !saw_audio_info {
+        has_audio = true;
+    }
+
+    let qualities: Vec<u32> = q_set.into_iter().rev().collect();
+    let res_val = serde_json::json!({
+        "ok": true,
+        "url": norm_url,
+        "qualities": qualities,
+        "has_audio": has_audio,
+    });
+    if let Ok(mut g) = cache.lock() {
+        if g.len() > 80 {
+            g.retain(|_, (ts, _)| ts.elapsed().as_secs() < 600);
+            if g.len() > 80 {
+                g.clear();
+            }
+        }
+        g.insert(norm_url, (std::time::Instant::now(), res_val.clone()));
+    }
+    Ok(res_val)
+}
+
+#[tauri::command]
+fn set_button_style(
+    settings: State<'_, SharedAppSettings>,
+    style: String,
+) -> Result<AppSettings, String> {
+    let norm = normalize_button_style(&style);
+    let updated = {
+        let mut g = settings
+            .lock()
+            .map_err(|_| "Ayar kilidi alınamadı.".to_string())?;
+        g.button_style = norm;
+        save_app_settings(&g)?;
+        g.clone()
+    };
+    append_log(
+        "INFO",
+        &format!(
+            "Eklenti buton stili güncellendi: {}",
+            if updated.button_style == "sliding" {
+                "Kayan"
+            } else {
+                "Klasik"
+            }
+        ),
+    );
+    Ok(updated)
+}
+
+fn start_local_bridge(
+    app: AppHandle,
+    status: SharedBridgeStatus,
+    queue: SharedQueue,
+    settings: SharedAppSettings,
+) {
     std::thread::spawn(move || {
         let listener = match TcpListener::bind(BRIDGE_ADDR) {
             Ok(l) => l,
@@ -2756,6 +2961,7 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus, queue: SharedQ
             let app_c = app.clone();
             let status_c = status.clone();
             let queue_c = queue.clone();
+            let settings_c = settings.clone();
             std::thread::spawn(move || {
                 let mut stream = stream;
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
@@ -2784,7 +2990,11 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus, queue: SharedQ
                 let first_line = header_str.lines().next().unwrap_or("");
                 let mut parts = first_line.split_whitespace();
                 let method = parts.next().unwrap_or("");
-                let path = parts.next().unwrap_or("");
+                let raw_path = parts.next().unwrap_or("");
+                let (path, query_str) = match raw_path.split_once('?') {
+                    Some((p, q)) => (p, q),
+                    None => (raw_path, ""),
+                };
 
                 if method == "OPTIONS" {
                     write_http_response(&mut stream, "204 No Content", "text/plain", "");
@@ -2797,11 +3007,45 @@ fn start_local_bridge(app: AppHandle, status: SharedBridgeStatus, queue: SharedQ
                     return;
                 }
 
+                if method == "GET" && path == "/api/settings" {
+                    let style_val = settings_c
+                        .lock()
+                        .map(|g| normalize_button_style(&g.button_style))
+                        .unwrap_or_else(|_| default_button_style());
+                    let body = serde_json::json!({ "button_style": style_val }).to_string();
+                    write_http_response(&mut stream, "200 OK", "application/json", &body);
+                    return;
+                }
+
+                if method == "GET" && path == "/api/qualities" {
+                    let target_url = get_query_param(query_str, "url").unwrap_or_default();
+                    match probe_video_qualities(&target_url) {
+                        Ok(val) => {
+                            write_http_response(&mut stream, "200 OK", "application/json", &val.to_string());
+                        }
+                        Err(e) => {
+                            let body = serde_json::json!({ "ok": false, "error": e }).to_string();
+                            write_http_response(&mut stream, "400 Bad Request", "application/json", &body);
+                        }
+                    }
+                    return;
+                }
+
                 if method == "GET" && path == "/api/status" {
+                    let style_val = settings_c
+                        .lock()
+                        .map(|g| normalize_button_style(&g.button_style))
+                        .unwrap_or_else(|_| default_button_style());
                     let body = status_c
                         .lock()
-                        .map(|g| serde_json::to_string(&*g).unwrap_or_else(|_| "{}".to_string()))
-                        .unwrap_or_else(|_| "{}".to_string());
+                        .map(|g| {
+                            let mut val = serde_json::to_value(&*g).unwrap_or_else(|_| serde_json::json!({}));
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("button_style".to_string(), serde_json::Value::String(style_val.clone()));
+                            }
+                            val.to_string()
+                        })
+                        .unwrap_or_else(|_| format!(r#"{{"button_style":"{}"}}"#, style_val));
                     write_http_response(&mut stream, "200 OK", "application/json", &body);
                     return;
                 }
@@ -4067,6 +4311,7 @@ fn main() {
     let q_worker = queue_state.clone();
     let b_bridge = bridge_status.clone();
     let q_bridge = queue_state.clone();
+    let s_bridge = app_settings.clone();
 
     tauri::Builder::default()
         .manage(bridge_status)
@@ -4076,7 +4321,7 @@ fn main() {
         .setup(move |app| {
             append_log("INFO", &format!("Şipşak v{} başlatıldı.", CURRENT_VERSION));
             start_queue_worker(app.handle().clone(), b_worker, q_worker);
-            start_local_bridge(app.handle().clone(), b_bridge, q_bridge);
+            start_local_bridge(app.handle().clone(), b_bridge, q_bridge, s_bridge);
 
             if initial_autostart {
                 if let Err(e) = apply_autostart_registry(true, initial_autostart_min) {
@@ -4181,6 +4426,7 @@ fn main() {
             open_downloads,
             prepare_extension,
             set_ext_setup_done,
+            set_button_style,
             detect_installed_browsers,
             extract_extension_only,
             copy_to_clipboard,

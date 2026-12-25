@@ -74,6 +74,89 @@
     { id: "mp3_192", group: "Ses (MP3)", label: "MP3 • 192 kbps", format: "audio", quality: "best", fps: "best", bitrate: "192K" },
   ];
 
+  const SLIDE_SHORTCUTS = [
+    { key: "2160", short: "4K", presetId: "mp4_2160", kind: "video", title: "4K (2160p) MP4 indir" },
+    { key: "1080", short: "1080p", presetId: "mp4_1080", kind: "video", title: "1080p MP4 indir" },
+    { key: "720", short: "720p", presetId: "mp4_720", kind: "video", title: "720p MP4 indir" },
+    { key: "mp3", short: "MP3", presetId: "mp3_320", kind: "audio", title: "MP3 (320 kbps) ses indir" },
+    { key: "gif", short: "GIF", presetId: "gif_best", kind: "gif", title: "GIF olarak indir" },
+  ];
+
+  let buttonStyle = "classic";
+  const qualityCache = new Map();
+  const qualityPending = new Map();
+  const slideRegistry = new Set();
+
+  function cleanQualityKey(rawUrl) {
+    return String(rawUrl || "").trim().split("#")[0];
+  }
+
+  function applyButtonStyleToAll() {
+    for (const wrap of Array.from(slideRegistry)) {
+      if (!wrap.isConnected) {
+        slideRegistry.delete(wrap);
+        continue;
+      }
+      wrap._bdvSyncSlideStyle?.();
+    }
+  }
+
+  function fetchQualitiesForUrl(rawUrl) {
+    const key = cleanQualityKey(rawUrl);
+    if (!key || !/^https?:\/\//i.test(key)) return Promise.resolve(null);
+    const cached = qualityCache.get(key);
+    if (cached && Date.now() - cached.ts < 600000) return Promise.resolve(cached);
+    if (qualityPending.has(key)) return qualityPending.get(key);
+
+    const p = new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: "QUALITIES", url: key }, (res) => {
+          qualityPending.delete(key);
+          if (chrome.runtime.lastError || !res?.ok || !res.data) {
+            const fail = { status: "err", qualities: null, hasAudio: true, ts: Date.now() - 570000 };
+            qualityCache.set(key, fail);
+            resolve(fail);
+            return;
+          }
+          const okEntry = {
+            status: "ok",
+            qualities: Array.isArray(res.data.qualities) ? res.data.qualities.map(Number) : [],
+            hasAudio: res.data.has_audio !== false,
+            ts: Date.now(),
+          };
+          qualityCache.set(key, okEntry);
+          resolve(okEntry);
+        });
+      } catch {
+        qualityPending.delete(key);
+        resolve(null);
+      }
+    });
+    qualityPending.set(key, p);
+    return p;
+  }
+
+  function estimateShortSideFromDom(wrap) {
+    const scope = wrap.closest("ytd-watch-flexy, article, shreddit-post") || document;
+    const v = scope.querySelector("video.html5-main-video") || scope.querySelector("video");
+    if (!v || !v.videoWidth || !v.videoHeight) return 0;
+    return Math.min(v.videoWidth, v.videoHeight);
+  }
+
+  function syncAppButtonStyle() {
+    if (document.visibilityState !== "visible") return;
+    try {
+      chrome.runtime.sendMessage({ type: "SETTINGS" }, (res) => {
+        if (chrome.runtime.lastError || !res?.online || !res.data) return;
+        const next = res.data.button_style === "sliding" ? "sliding" : "classic";
+        if (next !== buttonStyle) {
+          buttonStyle = next;
+          applyButtonStyleToAll();
+        }
+      });
+    } catch {}
+  }
+
   const GIF_PRESETS = [
     { id: "gif_best", group: "GIF", label: "GIF • Orijinal", format: "gif", quality: "best", fps: "best", bitrate: "320K" },
     { id: "gif_480", group: "GIF", label: "GIF • 480p (Küçük)", format: "gif", quality: "480", fps: "best", bitrate: "320K" },
@@ -290,12 +373,29 @@
   }
 
   try {
-    chrome.storage.local.get(["bdv_preset", "bdv_ui_cfg", "bdv_btn_cfg"], (r) => {
+    chrome.storage.local.get(["bdv_preset", "bdv_ui_cfg", "bdv_btn_cfg", "bdv_button_style"], (r) => {
       if (r?.bdv_preset && PRESETS.some((p) => p.id === r.bdv_preset)) activePresetId = r.bdv_preset;
       if (r?.bdv_ui_cfg) { uiCfg = { ...uiCfg, ...r.bdv_ui_cfg }; refreshAllCustomStyles(); }
+      if (r?.bdv_button_style === "sliding" || r?.bdv_button_style === "classic") {
+        buttonStyle = r.bdv_button_style;
+      }
       btnCfg = normalizeBtnCfg(r?.bdv_btn_cfg);
       btnCfgLoaded = true;
       scan();
+      applyButtonStyleToAll();
+      syncAppButtonStyle();
+    });
+    setInterval(syncAppButtonStyle, 2500);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") syncAppButtonStyle();
+    });
+    let _bdvResizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(_bdvResizeTimer);
+      _bdvResizeTimer = setTimeout(applyButtonStyleToAll, 140);
+    });
+    window.addEventListener("yt-navigate-finish", () => {
+      setTimeout(applyButtonStyleToAll, 250);
     });
     setTimeout(() => {
       if (!btnCfgLoaded) {
@@ -316,6 +416,10 @@
         }
         if (changes.bdv_preset?.newValue && PRESETS.some((p) => p.id === changes.bdv_preset.newValue)) {
           activePresetId = changes.bdv_preset.newValue;
+        }
+        if (changes.bdv_button_style) {
+          buttonStyle = changes.bdv_button_style.newValue === "sliding" ? "sliding" : "classic";
+          applyButtonStyleToAll();
         }
         if (changes.bdv_btn_cfg) {
           btnCfg = normalizeBtnCfg(changes.bdv_btn_cfg.newValue);
@@ -428,6 +532,22 @@
         font-size: 14.5px !important;
         font-weight: 700 !important;
         border-radius: 999px !important;
+      }
+      .bdv-wrap.bdv-site-youtube.bdv-yt-main.bdv-sliding-enabled {
+        height: 40px !important;
+      }
+      .bdv-wrap.bdv-site-youtube.bdv-yt-main.bdv-sliding-enabled .bdv-btn {
+        height: 100% !important;
+        min-height: 0 !important;
+        padding: 0 18px !important;
+        border: none !important;
+        box-shadow: none !important;
+        background: transparent !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      .bdv-wrap.bdv-site-youtube.bdv-yt-main.bdv-sliding-enabled .bdv-btn:hover {
+        background: var(--bdv-bg-hover) !important;
       }
       .bdv-wrap.bdv-site-youtube.bdv-yt-main .bdv-content { gap: 8px !important; }
       .bdv-wrap.bdv-site-youtube.bdv-yt-main .bdv-btn svg { width: 19px !important; height: 19px !important; }
@@ -879,6 +999,26 @@
     const lbl = content.querySelector(".bdv-lbl");
     const pctEl = content.querySelector(".bdv-pct");
 
+    const canEverSlide = !overlay && !iconOnly && !ytShort;
+    let slideTray = null;
+    let slideInner = null;
+    let slideCloseTimer = null;
+    let slideFocusTimer = null;
+    let lastQualUrl = "";
+    let slideChips = [];
+
+    if (canEverSlide) {
+      slideTray = document.createElement("div");
+      slideTray.className = "bdv-slide-tray";
+      slideTray.setAttribute("role", "toolbar");
+      slideTray.setAttribute("aria-label", "Hızlı indirme seçenekleri");
+      slideTray.setAttribute("aria-hidden", "true");
+      slideInner = document.createElement("div");
+      slideInner.className = "bdv-slide-inner";
+      slideTray.appendChild(slideInner);
+      wrap.appendChild(slideTray);
+    }
+
     btn.appendChild(bar);
     btn.appendChild(content);
     wrap.appendChild(btn);
@@ -898,6 +1038,249 @@
 
     let pollTimer = null, resetTimer = null, busy = false, activeFormat = "video";
 
+    function estimateTrayNeed() {
+      const n = Math.max(2, slideChips.length || 4);
+      return n * 48 + 26;
+    }
+
+    function canSlideNow() {
+      if (!canEverSlide || buttonStyle !== "sliding" || busy) return false;
+      if (!wrap.isConnected) return false;
+      const wRect = wrap.getBoundingClientRect();
+      if (wRect.width === 0 || wRect.height === 0) return false;
+      if (window.innerWidth < 700) return false;
+
+      const isOpen = wrap.classList.contains("bdv-slide-open");
+      const openTrayW = isOpen ? (slideInner?.scrollWidth || 0) : 0;
+      const btnLeft = btn.getBoundingClientRect().left;
+      const neededW = Math.max(150, Math.min(285, openTrayW || estimateTrayNeed()));
+
+      if (btnLeft - neededW < 12) return false;
+
+      if (ytMain) {
+        const topRow = wrap.closest("#top-row") || document.querySelector("ytd-watch-metadata #top-row");
+        const owner = topRow?.querySelector("#owner");
+        const actions = topRow?.querySelector("#actions");
+        if (owner && actions) {
+          const ownerRect = owner.getBoundingClientRect();
+          const actionsRect = actions.getBoundingClientRect();
+          if (Math.abs(ownerRect.top - wRect.top) < 40) {
+            const firstAction = Array.from(actions.querySelectorAll("button, ytd-button-renderer, yt-button-view-model")).find((el) => {
+              if (wrap.contains(el)) return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 12 && r.height > 12 && r.left < btnLeft - 2;
+            });
+            const leftEdge = firstAction ? firstAction.getBoundingClientRect().left : btnLeft;
+            const freeGap = leftEdge - ownerRect.right + (isOpen ? openTrayW : 0);
+            if (freeGap < neededW) return false;
+          } else if (actionsRect.width < neededW + 170) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      const barEl = wrap.parentElement;
+      if (!barEl) return false;
+      const barRect = barEl.getBoundingClientRect();
+      const outerRect = (barEl.parentElement || barEl).getBoundingClientRect();
+      const usableW = Math.max(barRect.width, outerRect.width);
+      if (usableW < neededW + 180) return false;
+
+      const siblings = Array.from(barEl.children).filter((ch) => ch !== wrap && ch.getBoundingClientRect().width > 0);
+      const sibW = siblings.reduce((acc, el) => acc + el.getBoundingClientRect().width + 6, 0);
+      const btnW = btn.getBoundingClientRect().width || wRect.width;
+      if (sibW + btnW + neededW > usableW - 8) return false;
+      return true;
+    }
+
+    function computeVisibleShortcuts(qualEntry) {
+      let availQuals = null;
+      let hasAudio = !isGif;
+
+      if (qualEntry?.status === "ok" && Array.isArray(qualEntry.qualities)) {
+        availQuals = new Set(qualEntry.qualities);
+        hasAudio = !isGif && qualEntry.hasAudio !== false;
+      } else {
+        const shortSide = estimateShortSideFromDom(wrap);
+        if (shortSide > 0) {
+          availQuals = new Set();
+          if (shortSide >= 2000) availQuals.add(2160);
+          if (shortSide >= 900) availQuals.add(1080);
+          if (shortSide >= 650) availQuals.add(720);
+        } else {
+          // Bilinmiyorsa 4K'yı doğrulama gelene kadar gösterme
+          availQuals = new Set([1080, 720]);
+        }
+      }
+
+      return SLIDE_SHORTCUTS.filter((item) => {
+        if (item.kind === "video") return availQuals.has(Number(item.key));
+        if (item.kind === "audio") return hasAudio;
+        return true;
+      });
+    }
+
+    function renderSlideChips(qualEntry) {
+      if (!slideInner) return;
+      const items = computeVisibleShortcuts(qualEntry);
+      const isOpen = wrap.classList.contains("bdv-slide-open");
+      slideInner.innerHTML = "";
+      slideChips = [];
+
+      items.forEach((item) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "bdv-slide-chip";
+        chip.textContent = item.short;
+        chip.title = item.title;
+        chip.setAttribute("aria-label", item.title);
+        chip.tabIndex = isOpen ? 0 : -1;
+        ["pointerdown", "mousedown", "pointerup", "mouseup"].forEach((ev) => {
+          chip.addEventListener(ev, (e) => { if (!dragMode) stopBubble(e); });
+        });
+        chip.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (dragMode || busy) return;
+          const preset = PRESETS.find((p) => p.id === item.presetId);
+          if (!preset) return;
+          const targetUrl = getUrl();
+          if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+            showToast("Bu videonun linki bulunamadı.", "err");
+            return;
+          }
+          closeSlideTray(true);
+          startDownload(targetUrl, preset);
+        });
+        slideInner.appendChild(chip);
+        slideChips.push(chip);
+      });
+
+      if (items.length > 0) {
+        const sep = document.createElement("span");
+        sep.className = "bdv-slide-sep";
+        sep.setAttribute("aria-hidden", "true");
+        slideInner.appendChild(sep);
+      }
+    }
+
+    function setChipTabStops(open) {
+      slideChips.forEach((c) => { c.tabIndex = open ? 0 : -1; });
+      if (slideTray) slideTray.setAttribute("aria-hidden", open ? "false" : "true");
+      if (canEverSlide) btn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    function closeSlideTray(immediate = false) {
+      clearTimeout(slideCloseTimer);
+      if (!canEverSlide) return;
+      const doClose = () => {
+        wrap.classList.remove("bdv-slide-open");
+        setChipTabStops(false);
+      };
+      if (immediate) doClose();
+      else slideCloseTimer = setTimeout(() => {
+        if (!wrap.matches(":hover") && !wrap.contains(document.activeElement)) doClose();
+      }, 260);
+    }
+
+    function ensureSlideQualities(force = false) {
+      if (!canEverSlide) return;
+      const u = cleanQualityKey(getUrl());
+      if (!u || !/^https?:\/\//i.test(u)) return;
+      const cached = qualityCache.get(u);
+      if (cached && Date.now() - cached.ts < 600000 && !force) {
+        lastQualUrl = u;
+        renderSlideChips(cached);
+        return;
+      }
+      if (u !== lastQualUrl || slideChips.length === 0) {
+        lastQualUrl = u;
+        renderSlideChips(null);
+      }
+      fetchQualitiesForUrl(u).then((entry) => {
+        if (!wrap.isConnected) return;
+        if (cleanQualityKey(getUrl()) !== u) return;
+        renderSlideChips(entry);
+        if (wrap.classList.contains("bdv-slide-open") && !canSlideNow()) {
+          closeSlideTray(true);
+          wrap.classList.remove("bdv-sliding-enabled");
+        }
+      });
+    }
+
+    function syncSlideStyle() {
+      if (!canEverSlide) return;
+      if (buttonStyle !== "sliding" || busy) {
+        wrap.classList.remove("bdv-sliding-enabled", "bdv-slide-open");
+        setChipTabStops(false);
+        return;
+      }
+      const ok = canSlideNow();
+      if (!ok) {
+        wrap.classList.remove("bdv-sliding-enabled", "bdv-slide-open");
+        setChipTabStops(false);
+        return;
+      }
+      wrap.classList.add("bdv-sliding-enabled");
+      const u = cleanQualityKey(getUrl());
+      if (u !== lastQualUrl || slideChips.length === 0) {
+        renderSlideChips(qualityCache.get(u) || null);
+      }
+      if (ytMain && u && !qualityCache.has(u)) {
+        ensureSlideQualities(false);
+      }
+    }
+
+    function openSlideTray() {
+      if (!canEverSlide || buttonStyle !== "sliding" || busy) return;
+      clearTimeout(slideCloseTimer);
+      syncSlideStyle();
+      if (!wrap.classList.contains("bdv-sliding-enabled")) return;
+      ensureSlideQualities(false);
+      wrap.classList.add("bdv-slide-open");
+      setChipTabStops(true);
+    }
+
+    if (canEverSlide) {
+      wrap._bdvSyncSlideStyle = syncSlideStyle;
+      slideRegistry.add(wrap);
+      setChipTabStops(false);
+      wrap.addEventListener("mouseenter", openSlideTray);
+      wrap.addEventListener("mouseleave", () => closeSlideTray(false));
+      wrap.addEventListener("focusin", () => {
+        clearTimeout(slideFocusTimer);
+        openSlideTray();
+      });
+      wrap.addEventListener("focusout", () => {
+        clearTimeout(slideFocusTimer);
+        slideFocusTimer = setTimeout(() => {
+          if (!wrap.contains(document.activeElement) && !wrap.matches(":hover")) {
+            closeSlideTray(true);
+          }
+        }, 120);
+      });
+      wrap.addEventListener("keydown", (e) => {
+        if (!wrap.classList.contains("bdv-sliding-enabled")) return;
+        const focusables = [...slideChips, btn];
+        const idx = focusables.indexOf(document.activeElement);
+        if (e.key === "Escape" && wrap.classList.contains("bdv-slide-open")) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeSlideTray(true);
+          btn.focus();
+        } else if (e.key === "ArrowLeft" && idx > 0) {
+          if (!wrap.classList.contains("bdv-slide-open")) openSlideTray();
+          e.preventDefault();
+          focusables[idx - 1]?.focus();
+        } else if (e.key === "ArrowRight" && idx >= 0 && idx < focusables.length - 1) {
+          e.preventDefault();
+          focusables[idx + 1]?.focus();
+        }
+      });
+      setTimeout(syncSlideStyle, 60);
+    }
+
     btn.addEventListener("mouseenter", () => { if (!busy && isGif && !iconOnly && !ytShort) lbl.textContent = "GIF İndir"; });
     btn.addEventListener("mouseleave", () => { if (!busy && isGif && !iconOnly && !ytShort) lbl.textContent = "İndir"; });
 
@@ -908,9 +1291,11 @@
       wrap.classList.remove("bdv-active");
       bar.style.width = "0%"; lbl.textContent = "İndir"; pctEl.textContent = "0%";
       if (shortCap) shortCap.textContent = "İndir";
+      if (canEverSlide) syncSlideStyle();
     }
 
     function setWorking(text, pct) {
+      if (canEverSlide) closeSlideTray(true);
       btn.classList.remove("bdv-ok", "bdv-err");
       btn.classList.add("bdv-working");
       wrap.classList.add("bdv-active");
@@ -1005,6 +1390,7 @@
       e.preventDefault();
       e.stopPropagation();
       if (dragMode || busy) return;
+      if (canEverSlide) closeSlideTray(true);
       openMenuFor(wrap, btn, getUrl, startDownload, isGif);
     });
 

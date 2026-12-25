@@ -1039,6 +1039,23 @@
 
       <div class="panel">
         <div class="row" style="justify-content:space-between;">
+          <h3>Tarayıcı Eklentisi Buton Stili</h3>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:4px;">
+          <label class="extw-chip" id="btn-style-classic-lbl" style="padding:10px 14px;gap:8px;cursor:pointer;">
+            <input type="radio" name="opt-button-style" id="opt-btn-style-classic" value="classic" checked onchange="saveButtonStyle('classic')" style="accent-color:var(--accent, #7aa7ff);cursor:pointer;" />
+            <span><b>Klasik</b> — Mevcut buton ve tıklayınca detaylı menü</span>
+          </label>
+          <label class="extw-chip" id="btn-style-sliding-lbl" style="padding:10px 14px;gap:8px;cursor:pointer;">
+            <input type="radio" name="opt-button-style" id="opt-btn-style-sliding" value="sliding" onchange="saveButtonStyle('sliding')" style="accent-color:var(--accent, #7aa7ff);cursor:pointer;" />
+            <span><b>Kayan</b> — Üzerine gelince sola doğru 4K / 1080p / 720p / MP3 / GIF</span>
+          </label>
+        </div>
+        <div id="btn-style-status" class="status" style="margin-top:4px;">Seçim açık tarayıcı sekmelerine sayfa yenilemeden birkaç saniye içinde uygulanır. Dar alanlarda ve video üstü butonlarda otomatik Klasik stile dönülür.</div>
+      </div>
+
+      <div class="panel">
+        <div class="row" style="justify-content:space-between;">
           <h3>Görünüm</h3>
           <button class="btn" onclick="resetThemeCfg()">Varsayılana dön</button>
         </div>
@@ -1324,6 +1341,7 @@ async function loadAppSettings() {
     if (elAuto) elAuto.checked = lastAutostart;
     if (elMin) elMin.checked = lastAutostartMin;
     syncAutostartSubUI();
+    syncButtonStyleUI(cfg?.button_style || 'classic');
     if (cfg && cfg.ext_setup_done === false && typeof window.__extWizAutoChecked === 'undefined') {
       window.__extWizAutoChecked = true;
       setTimeout(() => openExtWizard(true), 220);
@@ -1587,6 +1605,37 @@ async function refreshLogs() {
 async function openLogFile() { try { await callTauri('open_log_file'); } catch (e) { alert(String(e)); } }
 async function clearLogs() { try { await callTauri('clear_logs'); refreshLogs(); } catch (e) { alert(String(e)); } }
 async function openDownloads() { try { await callTauri('open_downloads'); } catch (e) { alert(String(e)); } }
+function syncButtonStyleUI(style) {
+  const norm = style === 'sliding' ? 'sliding' : 'classic';
+  const rClassic = document.getElementById('opt-btn-style-classic');
+  const rSliding = document.getElementById('opt-btn-style-sliding');
+  const lClassic = document.getElementById('btn-style-classic-lbl');
+  const lSliding = document.getElementById('btn-style-sliding-lbl');
+  if (rClassic) rClassic.checked = norm === 'classic';
+  if (rSliding) rSliding.checked = norm === 'sliding';
+  if (lClassic) lClassic.classList.toggle('active', norm === 'classic');
+  if (lSliding) lSliding.classList.toggle('active', norm === 'sliding');
+}
+
+async function saveButtonStyle(style) {
+  const norm = style === 'sliding' ? 'sliding' : 'classic';
+  const st = document.getElementById('btn-style-status');
+  syncButtonStyleUI(norm);
+  try {
+    const updated = await bdvInvoke('set_button_style', { style: norm });
+    const active = updated?.button_style === 'sliding' ? 'sliding' : 'classic';
+    syncButtonStyleUI(active);
+    if (st) {
+      st.className = 'status ok';
+      st.textContent = active === 'sliding'
+        ? 'Kaydedildi: Kayan stil açık tarayıcı sekmelerine sayfa yenilemeden uygulanıyor.'
+        : 'Kaydedildi: Klasik stil açık tarayıcı sekmelerine sayfa yenilemeden uygulanıyor.';
+    }
+  } catch (e) {
+    if (st) { st.className = 'status err'; st.textContent = 'Kaydedilemedi: ' + String(e); }
+  }
+}
+
 async function setupExt() {
   const st = document.getElementById('ext-status');
   try { st.className = 'status ok'; st.textContent = await callTauri('prepare_extension'); }
