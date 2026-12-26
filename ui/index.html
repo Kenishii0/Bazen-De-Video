@@ -1106,6 +1106,8 @@
     </button>
 
     <div class="side-footer">
+      <button type="button" id="side-upd-restart-btn" class="btn btn-primary hidden" style="width:100%;margin-bottom:8px;font-size:12px;padding:7px 10px;" onclick="restartAndUpdate()">Yeniden başlat ve güncelle</button>
+      <div id="side-upd-info" class="hidden" style="font-size:11px;color:var(--muted);margin-bottom:6px;line-height:1.35;"></div>
       <span id="ver-label">v1.12.4</span>
     </div>
   </aside>
@@ -1393,7 +1395,7 @@
         </div>
         <div class="row">
           <button class="btn" id="check-upd-btn" onclick="checkUpdate(true)">Güncellemeleri Kontrol Et</button>
-          <button class="btn btn-primary hidden" id="do-upd-btn" onclick="doUpdate()">Şimdi Güncelle</button>
+          <button class="btn btn-primary hidden" id="do-upd-btn" onclick="restartAndUpdate()">Yeniden başlat ve güncelle</button>
         </div>
       </div>
 
@@ -2317,35 +2319,153 @@ async function pasteUrl() {
   } catch { document.getElementById('url').focus(); }
 }
 
-async function checkUpdate(manual) {
+let updateRestartBusy = false;
+
+function applyUpdateStatus(r) {
+  if (!r) return;
   const st = document.getElementById('upd-status');
   const notes = document.getElementById('upd-notes');
   const doBtn = document.getElementById('do-upd-btn');
+  const sideBtn = document.getElementById('side-upd-restart-btn');
+  const sideInfo = document.getElementById('side-upd-info');
   const badge = document.getElementById('upd-badge');
-  if (manual) { st.className = 'status'; st.textContent = 'Kontrol ediliyor...'; }
-  try {
-    const r = await callTauri('check_for_update');
-    if (r.has_update) {
-      pendingUpdateUrl = r.download_url;
-      st.className = 'status ok';
-      st.textContent = `Yeni sürüm bulundu: v${r.latest} (Senin sürümün: v${r.current})`;
-      if (r.notes && r.notes.trim()) { notes.textContent = r.notes; notes.classList.remove('hidden'); }
-      doBtn.classList.remove('hidden'); badge.classList.remove('hidden');
-    } else {
-      pendingUpdateUrl = null; doBtn.classList.add('hidden'); badge.classList.add('hidden');
-      st.className = 'status ok'; st.textContent = `Uygulama güncel (v${r.current}).`;
-      if (r.notes && r.notes.trim()) { notes.textContent = `Sürüm Notları (v${r.latest}):\n${r.notes}`; notes.classList.remove('hidden'); }
+  const prog = document.getElementById('upd-prog');
+  const stage = document.getElementById('upd-stage');
+  const pctEl = document.getElementById('upd-pct');
+  const fill = document.getElementById('upd-fill');
+
+  const phase = r.phase || 'idle';
+  const cur = r.current || '';
+  const latest = r.latest || '';
+  const pct = Math.max(0, Math.min(100, Number(r.progress || 0)));
+
+  if (r.notes && r.notes.trim()) {
+    notes.textContent = r.notes;
+    notes.classList.remove('hidden');
+  }
+
+  if (phase === 'checking') {
+    st.className = 'status';
+    st.textContent = 'Güncellemeler kontrol ediliyor...';
+    doBtn.classList.add('hidden');
+    sideBtn?.classList.add('hidden');
+    badge.classList.add('hidden');
+    if (sideInfo) sideInfo.classList.add('hidden');
+  } else if (phase === 'downloading') {
+    st.className = 'status';
+    st.textContent = `Yeni sürüm (v${latest}) arka planda indiriliyor...`;
+    prog.classList.remove('hidden');
+    stage.textContent = `v${latest} arka planda indiriliyor...`;
+    pctEl.textContent = `${pct.toFixed(0)}%`;
+    fill.style.width = `${pct}%`;
+    doBtn.classList.add('hidden');
+    sideBtn?.classList.add('hidden');
+    badge.classList.remove('hidden');
+    if (sideInfo) {
+      sideInfo.textContent = `v${latest} indiriliyor (%${pct.toFixed(0)})...`;
+      sideInfo.style.color = 'var(--muted)';
+      sideInfo.classList.remove('hidden');
     }
-  } catch (e) { if (manual) { st.className = 'status err'; st.textContent = String(e); } }
+  } else if (phase === 'ready') {
+    st.className = 'status ok';
+    st.textContent = `v${latest} indirildi ve kuruluma hazır. (Mevcut: v${cur})`;
+    prog.classList.add('hidden');
+    doBtn.classList.remove('hidden');
+    doBtn.disabled = updateRestartBusy;
+    sideBtn?.classList.remove('hidden');
+    if (sideBtn) sideBtn.disabled = updateRestartBusy;
+    badge.classList.remove('hidden');
+    if (sideInfo && !updateRestartBusy) sideInfo.classList.add('hidden');
+  } else if (phase === 'up_to_date') {
+    st.className = 'status ok';
+    st.textContent = `Uygulama güncel (v${cur}).`;
+    prog.classList.add('hidden');
+    doBtn.classList.add('hidden');
+    sideBtn?.classList.add('hidden');
+    badge.classList.add('hidden');
+    if (sideInfo) sideInfo.classList.add('hidden');
+  } else if (phase === 'unsupported') {
+    st.className = 'status';
+    st.textContent = r.error || 'Yerinde güncelleme yalnızca Velopack kurulumunda çalışır.';
+    prog.classList.add('hidden');
+    doBtn.classList.add('hidden');
+    sideBtn?.classList.add('hidden');
+    badge.classList.add('hidden');
+    if (sideInfo) sideInfo.classList.add('hidden');
+  } else if (phase === 'error') {
+    st.className = 'status err';
+    st.textContent = r.error || 'Güncelleme kontrol edilemedi.';
+    prog.classList.add('hidden');
+    doBtn.classList.add('hidden');
+    sideBtn?.classList.add('hidden');
+    badge.classList.add('hidden');
+    if (sideInfo) sideInfo.classList.add('hidden');
+  }
+}
+
+async function checkUpdate(manual) {
+  const st = document.getElementById('upd-status');
+  if (manual) {
+    st.className = 'status';
+    st.textContent = 'Kontrol ediliyor...';
+    try {
+      const r = await callTauri('check_for_update');
+      applyUpdateStatus(r);
+    } catch (e) {
+      st.className = 'status err';
+      st.textContent = String(e);
+    }
+  } else {
+    try {
+      const r = await callTauri('get_update_status');
+      applyUpdateStatus(r);
+    } catch {}
+  }
+}
+
+async function restartAndUpdate() {
+  if (updateRestartBusy) return;
+  updateRestartBusy = true;
+  const btn = document.getElementById('do-upd-btn');
+  const sideBtn = document.getElementById('side-upd-restart-btn');
+  const st = document.getElementById('upd-status');
+  const sideInfo = document.getElementById('side-upd-info');
+  if (btn) btn.disabled = true;
+  if (sideBtn) sideBtn.disabled = true;
+  try {
+    const msg = await callTauri('apply_update_and_restart');
+    if (st) { st.className = 'status ok'; st.textContent = String(msg); }
+    if (sideInfo) {
+      sideInfo.textContent = String(msg);
+      sideInfo.style.color = 'var(--ok)';
+      sideInfo.classList.remove('hidden');
+    }
+  } catch (e) {
+    updateRestartBusy = false;
+    const errText = String(e);
+    if (st) { st.className = 'status err'; st.textContent = errText; }
+    if (sideInfo) {
+      sideInfo.textContent = errText;
+      sideInfo.style.color = 'var(--err)';
+      sideInfo.classList.remove('hidden');
+    }
+    if (btn) btn.disabled = false;
+    if (sideBtn) sideBtn.disabled = false;
+  }
 }
 
 async function doUpdate() {
-  if (!pendingUpdateUrl) return;
-  const btn = document.getElementById('do-upd-btn');
-  btn.disabled = true;
-  try { await callTauri('install_update', { downloadUrl: pendingUpdateUrl }); }
-  catch (e) { document.getElementById('upd-status').className = 'status err'; document.getElementById('upd-status').textContent = String(e); btn.disabled = false; }
+  return restartAndUpdate();
 }
+
+(function initUpdateStatusListener() {
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event.listen('update-status', (ev) => applyUpdateStatus(ev.payload));
+  }
+  setTimeout(() => {
+    callTauri('get_update_status').then(applyUpdateStatus).catch(() => {});
+  }, 400);
+})();
 
 async function downloadLocal() {
   const urlVal = document.getElementById('url').value.trim();

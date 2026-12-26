@@ -53,6 +53,10 @@ if (-not (Has-Cmd "git")) {
     Write-Host "[HATA] git bulunamadi." -ForegroundColor Red
     exit 1
 }
+if (-not (Has-Cmd "vpk")) {
+    Write-Host "[HATA] vpk bulunamadi. Kurmak icin: dotnet tool install -g vpk" -ForegroundColor Red
+    exit 1
+}
 
 # 1. Gomulu arac kontrolu
 $binDir = Join-Path $root "resources\bin"
@@ -167,7 +171,7 @@ $tag = "v$newVer"
 $updateExisting = $false
 if ($canUpload -and (Test-GhReleaseExists -Tag $tag -Repo $repo)) {
     Write-Host "[UYARI] GitHub'da $tag surumu zaten yayinlanmis." -ForegroundColor Yellow
-    $ow = Read-Host "Var olan Release icindeki .exe guncellensin mi? (E/H)"
+    $ow = Read-Host "Var olan Release icindeki Velopack paketleri guncellensin mi? (E/H)"
     if ($ow -match '^[Ee]$') {
         $updateExisting = $true
     } else {
@@ -206,17 +210,17 @@ if ($newVer -ne $curVer -or ($mMainVer.Success -and $mMainVer.Groups[2].Value -n
     Write-Host "[SURUM] $newVer ile devam ediliyor." -ForegroundColor Cyan
 }
 
-# 6. Derle
+# 6. Derle (--no-bundle: paketleme Velopack ile yapilir)
 Write-Host ""
-Write-Host "[DERLEME] cargo tauri build baslatiliyor (LTO asamasinda birkac dakika sessiz bekleyebilir)..." -ForegroundColor Cyan
+Write-Host "[DERLEME] cargo tauri build --no-bundle baslatiliyor (LTO asamasinda birkac dakika sessiz bekleyebilir)..." -ForegroundColor Cyan
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-& cargo tauri build
+& cargo tauri build --no-bundle
 $buildCode = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 
 if ($buildCode -ne 0) {
-    Write-Host "[HATA] cargo tauri build basarisiz oldu (kod: $buildCode)." -ForegroundColor Red
+    Write-Host "[HATA] cargo tauri build --no-bundle basarisiz oldu (kod: $buildCode)." -ForegroundColor Red
     if ($bumped) {
         Restore-VersionFiles -MainPath $mainPath -TauriPath $tauriPath -CargoPath $cargoPath -OrigMain $origMain -OrigTauri $origTauri -OrigCargo $origCargo
         Write-Host "[GERI ALINDI] Surum dosyalari eski haline donduruldu ($curVer)." -ForegroundColor Yellow
@@ -224,30 +228,99 @@ if ($buildCode -ne 0) {
     exit 1
 }
 
-# 7. Setup dosyasini bul
-$nsisDir = Join-Path $root "target\release\bundle\nsis"
-$setupExe = Get-ChildItem -LiteralPath $nsisDir -Filter "*_${newVer}_*setup.exe" -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -First 1
-if (-not $setupExe) {
-    $setupExe = Get-ChildItem -LiteralPath $nsisDir -Filter "*setup.exe" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "*$newVer*" } |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-}
-
-if (-not $setupExe) {
-    Write-Host "[HATA] $nsisDir icinde $newVer surumune ait setup.exe bulunamadi." -ForegroundColor Red
+# 7. Velopack sahneleme ve paketleme
+$exePath = Join-Path $root "target\release\video_indirici_desktop.exe"
+if (-not (Test-Path -LiteralPath $exePath)) {
+    Write-Host "[HATA] $exePath bulunamadi." -ForegroundColor Red
     exit 1
 }
 
-$sizeMb = [math]::Round($setupExe.Length / 1MB, 1)
-Write-Host "[HAZIR] $($setupExe.Name) ($sizeMb MB)" -ForegroundColor Green
+$stageDir = Join-Path $root "target\velopack-stage"
+$vpOut = Join-Path $root "target\velopack-releases"
+if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+if (Test-Path -LiteralPath $vpOut) { Remove-Item -LiteralPath $vpOut -Recurse -Force }
+New-Item -ItemType Directory -Path (Join-Path $stageDir "resources\bin") -Force | Out-Null
+New-Item -ItemType Directory -Path $vpOut -Force | Out-Null
+
+Copy-Item -LiteralPath $exePath -Destination (Join-Path $stageDir "video_indirici_desktop.exe") -Force
+Copy-Item -Path (Join-Path $binDir "*") -Destination (Join-Path $stageDir "resources\bin") -Recurse -Force
+
+if (-not $updateExisting) {
+    Write-Host "[VELOPACK] Delta icin onceki Velopack surumu indiriliyor..." -ForegroundColor Cyan
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & vpk download github --repoUrl "https://github.com/$repo" --outputDir $vpOut --channel win
+    $dlCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($dlCode -ne 0) {
+        Write-Host "[BILGI] Onceki Velopack surumu bulunamadi (ilk Velopack surumu olabilir); tam paket uretilecek." -ForegroundColor DarkGray
+    }
+    Get-ChildItem -LiteralPath $vpOut -Filter "*Setup.exe" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+}
+
+$notesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("bdv_notes_{0}.txt" -f $tag)
+[System.IO.File]::WriteAllText($notesFile, $notesText, $utf8NoBom)
+
+$packId = "Sipsak"
+$packTitle = "$([char]0x015E)ip$([char]0x015F)ak"
+$iconPath = Join-Path $root "icons\icon.ico"
+$vpkArgs = @(
+    "pack",
+    "--packId", $packId,
+    "--packVersion", $newVer,
+    "--packDir", $stageDir,
+    "--mainExe", "video_indirici_desktop.exe",
+    "--outputDir", $vpOut,
+    "--channel", "win",
+    "--packTitle", $packTitle,
+    "--packAuthors", "Kenishii0",
+    "--delta", "BestSpeed",
+    "--releaseNotes", $notesFile
+)
+if (Test-Path -LiteralPath $iconPath) {
+    $vpkArgs += @("--icon", $iconPath)
+}
+
+Write-Host "[VELOPACK] Paket olusturuluyor ($packId v$newVer)..." -ForegroundColor Cyan
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& vpk @vpkArgs
+$vpkCode = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+
+if ($vpkCode -ne 0) {
+    Write-Host "[HATA] vpk pack basarisiz oldu (kod: $vpkCode)." -ForegroundColor Red
+    if ($bumped) {
+        Restore-VersionFiles -MainPath $mainPath -TauriPath $tauriPath -CargoPath $cargoPath -OrigMain $origMain -OrigTauri $origTauri -OrigCargo $origCargo
+        Write-Host "[GERI ALINDI] Surum dosyalari eski haline donduruldu ($curVer)." -ForegroundColor Yellow
+    }
+    if (Test-Path -LiteralPath $notesFile) { Remove-Item -LiteralPath $notesFile -Force -ErrorAction SilentlyContinue }
+    exit 1
+}
+
+$uploadItems = @(Get-ChildItem -LiteralPath $vpOut -File | Where-Object {
+    $_.Name -match '^(RELEASES|releases\..*\.json|assets\..*\.json)$' -or
+    $_.Name -match '-Setup\.exe$' -or
+    ($_.Name -match '\.nupkg$' -and $_.Name -like "*-$newVer-*")
+})
+$uploadFiles = @($uploadItems | ForEach-Object { $_.FullName })
+
+if ($uploadItems.Count -eq 0) {
+    Write-Host "[HATA] $vpOut icinde yuklenecek Velopack dosyasi bulunamadi." -ForegroundColor Red
+    if (Test-Path -LiteralPath $notesFile) { Remove-Item -LiteralPath $notesFile -Force -ErrorAction SilentlyContinue }
+    exit 1
+}
+
+Write-Host "[HAZIR] Velopack ciktilari:" -ForegroundColor Green
+foreach ($f in $uploadItems) {
+    Write-Host ("  - {0} ({1} MB)" -f $f.Name, [math]::Round($f.Length / 1MB, 1)) -ForegroundColor DarkGray
+}
 
 if (-not $canUpload) {
     Write-Host ""
-    Write-Host "[DERLEME TAMAM] Yukleme atlandi. Dosya: $($setupExe.FullName)" -ForegroundColor Yellow
+    Write-Host "[DERLEME TAMAM] Yukleme atlandi. Klasor: $vpOut" -ForegroundColor Yellow
     Write-Host "GitHub CLI kurup giris yaptiktan sonra tekrar yayinla.bat calistirip 'k' secerek yukleyebilirsin." -ForegroundColor DarkGray
+    if (Test-Path -LiteralPath $notesFile) { Remove-Item -LiteralPath $notesFile -Force -ErrorAction SilentlyContinue }
     exit 0
 }
 
@@ -288,23 +361,20 @@ if ($pushCode -ne 0) {
 }
 
 # 9. GitHub Release olustur / guncelle
-$notesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("bdv_notes_{0}.txt" -f $tag)
-[System.IO.File]::WriteAllText($notesFile, $notesText, $utf8NoBom)
-
 $ghCode = 1
 try {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     if ($updateExisting) {
-        Write-Host "[GITHUB] $tag icindeki setup.exe guncelleniyor..." -ForegroundColor Cyan
-        & gh release upload $tag "$($setupExe.FullName)" --repo $repo --clobber
+        Write-Host "[GITHUB] $tag icindeki Velopack dosyalari guncelleniyor..." -ForegroundColor Cyan
+        & gh release upload $tag @uploadFiles --repo $repo --clobber
         $ghCode = $LASTEXITCODE
         if ($ghCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($notesInput)) {
             & gh release edit $tag --repo $repo --notes-file $notesFile
         }
     } else {
-        Write-Host "[GITHUB] $tag Release olusturuluyor ve $($setupExe.Name) yukleniyor..." -ForegroundColor Cyan
-        & gh release create $tag "$($setupExe.FullName)" --repo $repo --title "$([char]0x015E)ip$([char]0x015F)ak $tag" --notes-file $notesFile --target $branch --latest
+        Write-Host "[GITHUB] $tag Release olusturuluyor ($($uploadFiles.Count) dosya yukleniyor)..." -ForegroundColor Cyan
+        & gh release create $tag @uploadFiles --repo $repo --title "$([char]0x015E)ip$([char]0x015F)ak $tag" --notes-file $notesFile --target $branch --latest
         $ghCode = $LASTEXITCODE
     }
     $ErrorActionPreference = $prevEap
@@ -315,7 +385,7 @@ try {
 }
 
 if ($ghCode -ne 0) {
-    Write-Host "[HATA] GitHub Release yukleme basarisiz (kod: $ghCode). Dosya hazir: $($setupExe.FullName)" -ForegroundColor Red
+    Write-Host "[HATA] GitHub Release yukleme basarisiz (kod: $ghCode). Dosyalar hazir: $vpOut" -ForegroundColor Red
     exit 1
 }
 

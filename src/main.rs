@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.37";
+const CURRENT_VERSION: &str = "1.12.38";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -4783,178 +4783,331 @@ struct GithubRelease {
     assets: Vec<GithubAsset>,
 }
 
-#[tauri::command]
-async fn check_for_update() -> Result<UpdateCheckResult, String> {
+#[derive(Serialize, Clone)]
+struct UpdateStatus {
+    phase: String, // "idle" | "checking" | "downloading" | "ready" | "up_to_date" | "error" | "unsupported"
+    current: String,
+    latest: String,
+    notes: String,
+    progress: i16,
+    error: String,
+    has_ready_update: bool,
+}
+
+struct UpdateState {
+    phase: String,
+    current: String,
+    latest: String,
+    notes: String,
+    progress: i16,
+    error: String,
+    pending_asset: Option<velopack::VelopackAsset>,
+}
+
+impl UpdateState {
+    fn new() -> Self {
+        Self {
+            phase: "idle".to_string(),
+            current: CURRENT_VERSION.to_string(),
+            latest: String::new(),
+            notes: String::new(),
+            progress: 0,
+            error: String::new(),
+            pending_asset: None,
+        }
+    }
+
+    fn to_dto(&self) -> UpdateStatus {
+        UpdateStatus {
+            phase: self.phase.clone(),
+            current: self.current.clone(),
+            latest: self.latest.clone(),
+            notes: self.notes.clone(),
+            progress: self.progress,
+            error: self.error.clone(),
+            has_ready_update: self.phase == "ready" && self.pending_asset.is_some(),
+        }
+    }
+}
+
+type SharedUpdateState = Arc<Mutex<UpdateState>>;
+
+fn snapshot_update_status(state: &SharedUpdateState) -> UpdateStatus {
+    state
+        .lock()
+        .map(|g| g.to_dto())
+        .unwrap_or_else(|_| UpdateState::new().to_dto())
+}
+
+fn emit_update_status(app: &AppHandle, state: &SharedUpdateState) {
+    let _ = app.emit("update-status", snapshot_update_status(state));
+}
+
+fn create_update_manager() -> Result<velopack::UpdateManager, String> {
     let repo = GITHUB_REPO.trim().trim_matches('/');
     if repo.is_empty() || !repo.contains('/') {
         return Err("GitHub repo adı ayarlanmamış. src/main.rs içindeki GITHUB_REPO satırını güncelle.".to_string());
     }
+    let repo_url = format!("https://github.com/{}", repo);
+    let source = velopack::sources::GithubSource::new(&repo_url, None, false);
+    velopack::UpdateManager::new(source, None, None).map_err(|e| e.to_string())
+}
 
-    let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
-    let ua = format!("Sipsak/{}", CURRENT_VERSION);
-    let output = silent_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "20",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            &format!("User-Agent: {}", ua),
-            "-w",
-            "\n%{http_code}",
-            &url,
-        ])
-        .output()
-        .map_err(|e| format!("Güncelleme kontrol edilemedi: {}", e))?;
+fn is_any_download_busy(bridge: &SharedBridgeStatus, queue: &SharedQueue) -> bool {
+    let q_busy = queue
+        .inner
+        .lock()
+        .map(|g| g.active_id.is_some() || !g.pending.is_empty())
+        .unwrap_or(false);
+    let b_busy = bridge.lock().map(|g| g.active).unwrap_or(false);
+    q_busy || b_busy
+}
 
-    let raw = String::from_utf8_lossy(&output.stdout).to_string();
-    let (body, status_line) = match raw.rsplit_once('\n') {
-        Some((b, code)) => (b.trim(), code.trim()),
-        None => ("", raw.trim()),
+fn run_update_check_and_download(app: &AppHandle, state: &SharedUpdateState, manual: bool) -> UpdateStatus {
+    {
+        let mut g = match state.lock() {
+            Ok(g) => g,
+            Err(_) => return UpdateState::new().to_dto(),
+        };
+        if g.phase == "checking" || g.phase == "downloading" {
+            return g.to_dto();
+        }
+        if g.phase == "ready" && !manual {
+            return g.to_dto();
+        }
+        if g.phase == "ready" && manual && g.pending_asset.is_some() {
+            return g.to_dto();
+        }
+        g.phase = "checking".to_string();
+        g.error.clear();
+    }
+    emit_update_status(app, state);
+
+    let manager = match create_update_manager() {
+        Ok(m) => m,
+        Err(e) => {
+            append_log("WARN", &format!("Velopack kurulumu algılanmadı: {}", e));
+            if let Ok(mut g) = state.lock() {
+                g.phase = "unsupported".to_string();
+                g.error = "Yerinde güncelleme yalnızca Velopack kurulumunda çalışır. Geçiş için GitHub'daki Setup.exe ile tek seferlik kurulum yap.".to_string();
+                g.pending_asset = None;
+            }
+            emit_update_status(app, state);
+            return snapshot_update_status(state);
+        }
     };
 
-    if !output.status.success() && (status_line.is_empty() || status_line == "000") {
-        append_log("WARN", &format!("GitHub güncelleme kontrol hatası: çıkış={}", output.status));
-        return Err("GitHub'a ulaşılamadı. İnternet bağlantını kontrol et.".to_string());
-    }
-
-    match status_line {
-        "200" => {}
-        "404" => {
-            return Err("GitHub'da yayınlanmış sürüm (Release) bulunamadı veya repo gizli (Private).".to_string());
-        }
-        "403" => {
-            return Err("GitHub API istek limiti doldu. Biraz sonra tekrar dene.".to_string());
-        }
-        other => {
-            append_log("WARN", &format!("GitHub güncelleme HTTP {}: {}", other, url));
-            return Err(format!("GitHub yanıt hatası (HTTP {}).", other));
+    let installed_ver = manager.get_current_version_as_string();
+    if let Ok(mut g) = state.lock() {
+        if !installed_ver.trim().is_empty() {
+            g.current = installed_ver.clone();
         }
     }
 
-    let release: GithubRelease =
-        serde_json::from_str(body).map_err(|_| "GitHub sürüm bilgisi okunamadı.".to_string())?;
-
-    let latest = release
-        .tag_name
-        .trim()
-        .trim_start_matches(|c| c == 'v' || c == 'V')
-        .to_string();
-    let mut parts: Vec<u32> = latest
-        .split('.')
-        .map(|s| {
-            let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-            digits.parse::<u32>().unwrap_or(0)
-        })
-        .collect();
-    while parts.len() < 3 {
-        parts.push(0);
-    }
-    let latest_cmp = parts
-        .iter()
-        .map(|n| n.to_string())
-        .collect::<Vec<_>>()
-        .join(".");
-    let has_update = is_newer(&latest_cmp, CURRENT_VERSION);
-
-    let exe_asset = release
-        .assets
-        .iter()
-        .find(|a| {
-            let n = a.name.to_ascii_lowercase();
-            n.ends_with("-setup.exe") || n.ends_with("_setup.exe") || n.ends_with("setup.exe")
-        })
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        });
-
-    let dl_url = exe_asset
-        .map(|a| a.browser_download_url.clone())
-        .unwrap_or_default();
-
-    if has_update && dl_url.is_empty() {
-        return Err(format!(
-            "Yeni sürüm (v{}) bulundu ama Release içinde kurulum (.exe) dosyası yok.",
-            latest
-        ));
+    if let Some(pending) = manager.get_update_pending_restart() {
+        let ver = pending.Version.clone();
+        append_log("INFO", &format!("Bekleyen Velopack güncellemesi hazır: v{}", ver));
+        if let Ok(mut g) = state.lock() {
+            g.phase = "ready".to_string();
+            g.latest = ver;
+            g.notes = pending.NotesMarkdown.clone();
+            g.progress = 100;
+            g.error.clear();
+            g.pending_asset = Some(pending);
+        }
+        emit_update_status(app, state);
+        return snapshot_update_status(state);
     }
 
-    append_log(
-        "INFO",
-        &format!(
-            "GitHub sürüm kontrolü: mevcut={} son={} yeni_var={}",
-            CURRENT_VERSION, latest, has_update
-        ),
+    let check_res = manager.check_for_updates();
+    let info = match check_res {
+        Ok(velopack::UpdateCheck::RemoteIsEmpty) | Ok(velopack::UpdateCheck::NoUpdateAvailable) => {
+            append_log("INFO", &format!("Velopack kontrolü: uygulama güncel (v{}).", installed_ver));
+            if let Ok(mut g) = state.lock() {
+                g.phase = "up_to_date".to_string();
+                g.latest = g.current.clone();
+                g.progress = 0;
+                g.error.clear();
+                g.pending_asset = None;
+            }
+            emit_update_status(app, state);
+            return snapshot_update_status(state);
+        }
+        Ok(velopack::UpdateCheck::UpdateAvailable(info)) => info,
+        Err(e) => {
+            append_log("WARN", &format!("Velopack güncelleme kontrol hatası: {}", e));
+            if let Ok(mut g) = state.lock() {
+                g.phase = "error".to_string();
+                g.error = format!("Güncelleme kontrol edilemedi: {}", e);
+                g.progress = 0;
+                g.pending_asset = None;
+            }
+            emit_update_status(app, state);
+            return snapshot_update_status(state);
+        }
+    };
+
+    let target_ver = info.TargetFullRelease.Version.clone();
+    let target_notes = info.TargetFullRelease.NotesMarkdown.clone();
+    let fallback_asset = info.TargetFullRelease.clone();
+
+    append_log("INFO", &format!("Yeni sürüm bulundu (v{}), arka planda indiriliyor...", target_ver));
+    if let Ok(mut g) = state.lock() {
+        g.phase = "downloading".to_string();
+        g.latest = target_ver.clone();
+        g.notes = target_notes.clone();
+        g.progress = 0;
+        g.error.clear();
+        g.pending_asset = None;
+    }
+    emit_update_status(app, state);
+    emit_progress(
+        app,
+        "update",
+        &format!("v{} arka planda indiriliyor...", target_ver),
+        0.0,
+        "-",
+        "-",
     );
 
-    Ok(UpdateCheckResult {
-        current: CURRENT_VERSION.to_string(),
-        latest,
-        has_update,
-        download_url: dl_url,
-        notes: release.body.unwrap_or_default(),
-    })
+    let (tx, rx) = mpsc::channel::<i16>();
+    let app_p = app.clone();
+    let state_p = state.clone();
+    let ver_p = target_ver.clone();
+    let prog_thread = std::thread::spawn(move || {
+        let mut last_pct: i16 = -1;
+        while let Ok(pct) = rx.recv() {
+            let clamped = pct.clamp(0, 100);
+            if clamped == last_pct {
+                continue;
+            }
+            last_pct = clamped;
+            if let Ok(mut g) = state_p.lock() {
+                if g.phase == "downloading" {
+                    g.progress = clamped;
+                }
+            }
+            emit_update_status(&app_p, &state_p);
+            emit_progress(
+                &app_p,
+                "update",
+                &format!("v{} arka planda indiriliyor...", ver_p),
+                clamped as f32,
+                "-",
+                "-",
+            );
+        }
+    });
+
+    let dl_res = manager.download_updates(&*info, Some(tx));
+    let _ = prog_thread.join();
+
+    match dl_res {
+        Ok(()) => {
+            let ready_asset = manager.get_update_pending_restart().unwrap_or(fallback_asset);
+            let ready_ver = ready_asset.Version.clone();
+            append_log("INFO", &format!("v{} arka planda indirildi ve kuruluma hazır.", ready_ver));
+            if let Ok(mut g) = state.lock() {
+                g.phase = "ready".to_string();
+                g.latest = ready_ver.clone();
+                g.notes = ready_asset.NotesMarkdown.clone();
+                g.progress = 100;
+                g.error.clear();
+                g.pending_asset = Some(ready_asset);
+            }
+            emit_update_status(app, state);
+            emit_progress(
+                app,
+                "update",
+                &format!("v{} hazır — yeniden başlat ve güncelle.", ready_ver),
+                100.0,
+                "-",
+                "0s",
+            );
+        }
+        Err(e) => {
+            append_log("ERROR", &format!("Velopack güncelleme indirme hatası: {}", e));
+            if let Ok(mut g) = state.lock() {
+                g.phase = "error".to_string();
+                g.error = format!("Güncelleme indirilemedi: {}", e);
+                g.progress = 0;
+                g.pending_asset = None;
+            }
+            emit_update_status(app, state);
+        }
+    }
+
+    snapshot_update_status(state)
+}
+
+fn start_auto_update_check(app: AppHandle, state: SharedUpdateState) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = run_update_check_and_download(&app, &state, false);
+    });
 }
 
 #[tauri::command]
-async fn install_update(app: AppHandle, download_url: String) -> Result<String, String> {
-    let url = download_url.trim();
-    if !url.starts_with("https://github.com/")
-        && !url.starts_with("https://objects.githubusercontent.com/")
-    {
-        return Err("Geçersiz güncelleme indirme adresi.".to_string());
+fn get_update_status(state: State<'_, SharedUpdateState>) -> UpdateStatus {
+    snapshot_update_status(state.inner())
+}
+
+#[tauri::command]
+async fn check_for_update(
+    app: AppHandle,
+    state: State<'_, SharedUpdateState>,
+) -> Result<UpdateStatus, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || run_update_check_and_download(&app, &st, true))
+        .await
+        .map_err(|e| format!("Güncelleme kontrol görevi hatası: {}", e))
+}
+
+#[tauri::command]
+fn apply_update_and_restart(
+    app: AppHandle,
+    state: State<'_, SharedUpdateState>,
+    bridge: State<'_, SharedBridgeStatus>,
+    queue: State<'_, SharedQueue>,
+    exit_flag: State<'_, SharedExitFlag>,
+) -> Result<String, String> {
+    if is_any_download_busy(bridge.inner(), queue.inner()) {
+        return Err("Aktif veya sırada bekleyen bir indirme var. İndirme tamamlanmadan veya iptal edilmeden yeniden başlatılamaz.".to_string());
     }
 
-    append_log("INFO", &format!("Güncelleme indiriliyor: {}", url));
-    emit_progress(&app, "update", "Güncelleme GitHub'dan indiriliyor...", 10.0, "-", "-");
-    let setup_path = std::env::temp_dir().join("Sipsak-Update.exe");
-    let _ = fs::remove_file(&setup_path);
+    let pending_asset = {
+        let g = state.lock().map_err(|_| "Güncelleme durumu okunamadı.".to_string())?;
+        if g.phase == "downloading" {
+            return Err("Güncelleme hâlâ indiriliyor. Tamamlanmasını bekle.".to_string());
+        }
+        if g.phase != "ready" {
+            return Err("Kuruluma hazır indirilmiş bir güncelleme yok.".to_string());
+        }
+        g.pending_asset.clone()
+    };
 
-    let ua = format!("Sipsak/{}", CURRENT_VERSION);
-    let status = silent_cmd("curl.exe")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "20",
-            "--retry",
-            "2",
-            "-H",
-            &format!("User-Agent: {}", ua),
-            "-o",
-            &setup_path.to_string_lossy(),
-            url,
-        ])
-        .status()
-        .map_err(|e| format!("Güncelleme indirilemedi: {}", e))?;
+    let manager = create_update_manager()
+        .map_err(|e| format!("Velopack güncelleme yöneticisi başlatılamadı: {}", e))?;
 
-    let ok_size = setup_path
-        .metadata()
-        .map(|m| m.len() > 100 * 1024)
-        .unwrap_or(false);
-    if !status.success() || !ok_size {
-        let _ = fs::remove_file(&setup_path);
-        append_log("ERROR", &format!("Güncelleme dosyası indirilemedi: {}", url));
-        return Err("Güncelleme dosyası GitHub'dan indirilemedi.".to_string());
-    }
+    let asset = pending_asset
+        .or_else(|| manager.get_update_pending_restart())
+        .ok_or_else(|| "Kuruluma hazır güncelleme paketi bulunamadı.".to_string())?;
 
-    emit_progress(&app, "update", "Kurulum başlatılıyor...", 100.0, "-", "0s");
+    let ver = asset.Version.clone();
+    manager
+        .wait_exit_then_apply_updates(&asset, false, true, Vec::<String>::new())
+        .map_err(|e| format!("Güncelleme uygulanamadı: {}", e))?;
 
-    Command::new(&setup_path)
-        .spawn()
-        .map_err(|e| format!("Kurulum başlatılamadı: {}", e))?;
+    append_log("INFO", &format!("v{} güncellemesi uygulanıyor, uygulama yeniden başlatılıyor.", ver));
+    exit_flag.store(true, Ordering::SeqCst);
 
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        std::process::exit(0);
+    let app_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        app_exit.exit(0);
     });
 
-    Ok("Kurulum başlatıldı, uygulama kapanıyor...".to_string())
+    Ok(format!("v{} kuruluyor, Şipşak yeniden başlatılıyor...", ver))
 }
 
 #[tauri::command]
@@ -6227,6 +6380,10 @@ fn prepare_extension() -> Result<String, String> {
 }
 
 fn main() {
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        .run();
+
     if std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_err() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -6248,22 +6405,26 @@ fn main() {
     });
     let app_settings: SharedAppSettings = Arc::new(Mutex::new(initial_settings));
     let exit_flag: SharedExitFlag = Arc::new(AtomicBool::new(false));
+    let update_state: SharedUpdateState = Arc::new(Mutex::new(UpdateState::new()));
 
     let b_worker = bridge_status.clone();
     let q_worker = queue_state.clone();
     let b_bridge = bridge_status.clone();
     let q_bridge = queue_state.clone();
     let s_bridge = app_settings.clone();
+    let u_setup = update_state.clone();
 
     tauri::Builder::default()
         .manage(bridge_status)
         .manage(queue_state)
         .manage(app_settings)
         .manage(exit_flag)
+        .manage(update_state)
         .setup(move |app| {
             append_log("INFO", &format!("Şipşak v{} başlatıldı.", CURRENT_VERSION));
             start_queue_worker(app.handle().clone(), b_worker, q_worker);
             start_local_bridge(app.handle().clone(), b_bridge, q_bridge, s_bridge);
+            start_auto_update_check(app.handle().clone(), u_setup);
 
             if initial_autostart {
                 if let Err(e) = apply_autostart_registry(true, initial_autostart_min) {
@@ -6354,8 +6515,9 @@ fn main() {
             hide_to_tray,
             quit_app,
             check_local_tools,
+            get_update_status,
             check_for_update,
-            install_update,
+            apply_update_and_restart,
             install_local_ytdlp,
             update_local_ytdlp,
             fetch_video_info,
