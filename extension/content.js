@@ -2858,14 +2858,16 @@
     return wrap;
   }
 
-  function findApplePlaylistHeaderActionRow() {
+  function findApplePlaylistHeaderBand() {
     const playRe = /^(play|oynat|çal|resume|devam\s*et)$/i;
     const buttons = Array.from(document.querySelectorAll('main button, button[data-testid="play-button"]')).filter((b) => {
-      if (b.closest('.bdv-wrap, .player-bar, .player-bar__floating-player, [data-testid="track-list-item"], .songs-list-row, .songs-list')) {
+      if (b.closest('.bdv-wrap, .player-bar, .player-bar__floating-player, [data-testid="track-list-item"], .songs-list-row, .songs-list, nav, aside')) {
         return false;
       }
       const r = b.getBoundingClientRect();
-      if (r.width < 56 || r.height < 28 || r.top < 0 || r.top > window.innerHeight * 0.85) return false;
+      if (r.width < 56 || r.height < 28 || r.bottom < 0 || r.top > window.innerHeight * 0.92) return false;
+      const st = getComputedStyle(b);
+      if (st.visibility === "hidden" || st.display === "none") return false;
       const txt = (b.textContent || "").replace(/\s+/g, " ").trim();
       const aria = (b.getAttribute("aria-label") || "").trim();
       const tid = b.getAttribute("data-testid") || "";
@@ -2875,21 +2877,59 @@
     const playBtn = buttons[0];
     if (!playBtn) return null;
 
-    let row = playBtn.parentElement;
-    for (let i = 0; i < 4 && row && row !== document.body; i++) {
-      const st = getComputedStyle(row);
-      const visibleBtns = Array.from(row.querySelectorAll("button")).filter((b) => {
-        if (b.closest(".bdv-wrap")) return false;
-        const r = b.getBoundingClientRect();
-        return r.width > 18 && r.height > 18;
-      });
-      if ((st.display === "flex" || st.display === "inline-flex") && st.flexDirection !== "column" && visibleBtns.length >= 2) {
-        return { row, playBtn };
+    const playRect = playBtn.getBoundingClientRect();
+    const playCy = playRect.top + playRect.height / 2;
+
+    const bandBtns = Array.from(document.querySelectorAll("main button")).filter((b) => {
+      if (b.closest('.bdv-wrap, .player-bar, .player-bar__floating-player, [data-testid="track-list-item"], .songs-list-row, .songs-list, nav, aside')) {
+        return false;
       }
-      row = row.parentElement;
+      const r = b.getBoundingClientRect();
+      if (r.width < 20 || r.height < 20 || r.width > 260 || r.height > Math.max(54, playRect.height + 16)) return false;
+      const st = getComputedStyle(b);
+      if (st.visibility === "hidden" || st.display === "none" || Number(st.opacity || 1) < 0.05) return false;
+      if (Math.abs((r.top + r.height / 2) - playCy) > 18) return false;
+      return r.left >= playRect.left - 180 && r.left <= playRect.right + 180;
+    });
+
+    if (!bandBtns.includes(playBtn)) bandBtns.push(playBtn);
+
+    const lastBtn = bandBtns.reduce((best, b) => (
+      b.getBoundingClientRect().right > best.getBoundingClientRect().right ? b : best
+    ), playBtn);
+
+    const rightPeers = bandBtns
+      .filter((b) => b !== playBtn && b.getBoundingClientRect().left >= playRect.right - 2)
+      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    const leftPeers = bandBtns
+      .filter((b) => b !== playBtn && b.getBoundingClientRect().right <= playRect.left + 2)
+      .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+
+    let gapPx = 10;
+    if (rightPeers.length > 0) {
+      const g = Math.round(rightPeers[0].getBoundingClientRect().left - playRect.right);
+      if (g >= 4 && g <= 20) gapPx = g;
+    } else if (leftPeers.length > 0) {
+      const g = Math.round(playRect.left - leftPeers[0].getBoundingClientRect().right);
+      if (g >= 4 && g <= 20) gapPx = g;
     }
 
-    return playBtn.parentElement ? { row: playBtn.parentElement, playBtn } : null;
+    let host = playBtn.parentElement;
+    for (let i = 0; i < 6 && host && host !== document.body; i++) {
+      const containsAll = bandBtns.every((b) => host.contains(b));
+      if (containsAll) {
+        const st = getComputedStyle(host);
+        if (st.overflowX !== "hidden" && st.overflowX !== "clip" && st.overflowY !== "hidden" && st.overflowY !== "clip") {
+          break;
+        }
+      }
+      host = host.parentElement;
+    }
+    if (!host || host === document.body) {
+      host = document.querySelector("main") || playBtn.parentElement;
+    }
+
+    return { host, playBtn, playRect, playCy, lastBtn, gapPx };
   }
 
   function injectAppleMusicPlaylistButton() {
@@ -2898,13 +2938,19 @@
       return false;
     }
 
-    const found = findApplePlaylistHeaderActionRow();
-    if (!found?.row) return false;
+    const found = findApplePlaylistHeaderBand();
+    if (!found?.host) return false;
 
-    const { row, playBtn } = found;
-    const playH = Math.max(32, Math.min(44, Math.round(playBtn.getBoundingClientRect().height || 40)));
-    const rowSt = getComputedStyle(row);
-    const gapPx = parseFloat(rowSt.columnGap || rowSt.gap || "0") || 0;
+    const { host, playRect, playCy, lastBtn, gapPx } = found;
+    if (getComputedStyle(host).position === "static") {
+      host.style.position = "relative";
+    }
+
+    const hostRect = host.getBoundingClientRect();
+    const lastRect = lastBtn.getBoundingClientRect();
+    const playH = Math.max(32, Math.min(44, Math.round(playRect.height || 40)));
+    const leftPx = Math.round(lastRect.right - hostRect.left - host.clientLeft + host.scrollLeft + gapPx);
+    const topPx = Math.round(playCy - hostRect.top - host.clientTop + host.scrollTop - playH / 2);
 
     let wrap = document.querySelector(".bdv-am-pl-icon");
     if (!wrap) {
@@ -2913,11 +2959,14 @@
       wrap.dataset.bdvPlPath = location.pathname;
     }
 
+    wrap.classList.add("bdv-am-pl-float");
     wrap.style.setProperty("--bdv-pl-size", `${playH}px`);
-    wrap.style.marginLeft = gapPx >= 6 ? "0px" : "8px";
+    wrap.style.marginLeft = "0px";
+    wrap.style.left = `${leftPx}px`;
+    wrap.style.top = `${topPx}px`;
 
-    if (wrap.parentElement !== row) {
-      row.appendChild(wrap);
+    if (wrap.parentElement !== host) {
+      host.appendChild(wrap);
     }
     return true;
   }
@@ -3037,6 +3086,10 @@
   function handleVisibilityChange() {
     if (!btnCfgLoaded || !isCurrentSiteAllowed()) return;
     refreshIgFeedIcons();
+    if (getToggleSiteKey() === "apple_music") {
+      injectAppleMusicBar();
+      injectAppleMusicPlaylistButton();
+    }
     for (const [el, wrap] of videoOverlays.entries()) {
       if (!el.isConnected) { wrap.remove(); videoOverlays.delete(el); }
       else updateOverlayVisibility(el, wrap);

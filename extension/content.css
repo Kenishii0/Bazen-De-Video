@@ -344,6 +344,14 @@
   margin: 0;
   vertical-align: middle;
 }
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon.bdv-am-pl-float {
+  position: absolute !important;
+  margin: 0 !important;
+  z-index: 30 !important;
+  pointer-events: auto !important;
+  width: auto !important;
+  height: var(--bdv-pl-size, 40px) !important;
+}
 .bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn {
   width: var(--bdv-pl-size, 40px);
   height: var(--bdv-pl-size, 40px);
