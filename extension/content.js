@@ -2526,32 +2526,6 @@
   }
 
   function findAppleMusicAnchor(bar) {
-    const volRe = /(^|[^a-z])(volume|mute|ses|sessiz)([^a-z]|$)/i;
-    const queueRe = /(^|[^a-z])(up\s*next|queue|s[ıi]ra|lyrics|s[öo]z)([^a-z]|$)/i;
-    const candidates = queryAllDeep(bar, 'button, [role="button"], input[type="range"], amp-playback-controls-volume');
-
-    let volEl = candidates.find((el) => {
-      const s = `${el.tagName} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("data-testid") || ""} ${String(el.className || "")}`;
-      return volRe.test(s);
-    });
-    if (!volEl) {
-      volEl = candidates.find((el) => {
-        const s = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("data-testid") || ""} ${String(el.className || "")}`;
-        return queueRe.test(s);
-      });
-    }
-    if (volEl) {
-      let node = volEl;
-      for (let i = 0; i < 3 && node.parentElement && node.parentElement !== bar; i++) {
-        const st = getComputedStyle(node.parentElement);
-        if ((st.display === "flex" || st.display === "inline-flex") && st.flexDirection !== "column") {
-          return { parent: node.parentElement, before: node };
-        }
-        node = node.parentElement;
-      }
-      if (volEl.parentElement) return { parent: volEl.parentElement, before: volEl };
-    }
-
     const skip = bar.querySelector(".skip");
     if (skip && skip.parentElement) {
       return { parent: skip.parentElement, before: skip.nextSibling };
@@ -2563,30 +2537,388 @@
     return { parent: bar, before: null };
   }
 
+  function computeAppleFloatRightPx(bar, barRect) {
+    const ctrlRe = /(^|[^a-z])(volume|mute|ses|sessiz|up\s*next|queue|s[ıi]ra|lyrics|s[öo]z)([^a-z]|$)/i;
+    const moreRe = /(^|[^a-z])(more|daha fazla|options|se[çc]enek|contextual|actions)([^a-z]|$)/i;
+    const rawEls = queryAllDeep(bar, 'button, [role="button"], amp-playback-controls-volume').filter((el) => {
+      if (el.closest(".bdv-wrap")) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 14 || r.height < 14 || r.width > 54) return false;
+      const st = getComputedStyle(el);
+      return st.visibility !== "hidden" && st.display !== "none" && Number(st.opacity || 1) > 0.05;
+    });
+
+    const moreEls = rawEls.filter((el) => {
+      const s = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("data-testid") || ""} ${String(el.className || "")}`;
+      return moreRe.test(s);
+    });
+
+    let rightCtrls = rawEls.filter((el) => {
+      if (moreEls.includes(el)) return false;
+      const r = el.getBoundingClientRect();
+      if (r.left < barRect.left + barRect.width * 0.52) return false;
+      const s = `${el.tagName} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("data-testid") || ""} ${String(el.className || "")}`;
+      return ctrlRe.test(s);
+    });
+
+    if (rightCtrls.length === 0) {
+      rightCtrls = rawEls.filter((el) => {
+        if (moreEls.includes(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.left >= barRect.right - 220 && r.right <= barRect.right + 16;
+      });
+    }
+
+    const iconSize = 28;
+    let rightPx = 140;
+    if (rightCtrls.length > 0) {
+      const leftEdge = Math.min(...rightCtrls.map((el) => el.getBoundingClientRect().left));
+      rightPx = Math.round(barRect.right - leftEdge + 6);
+
+      const nearbyMore = moreEls
+        .map((el) => el.getBoundingClientRect())
+        .filter((r) => r.right <= leftEdge + 4 && r.right >= leftEdge - 95)
+        .sort((a, b) => b.right - a.right)[0];
+
+      if (nearbyMore) {
+        const gap = leftEdge - nearbyMore.right;
+        if (gap >= iconSize + 6) {
+          rightPx = Math.round(barRect.right - leftEdge + (gap - iconSize) / 2);
+        } else {
+          rightPx = Math.round(barRect.right - nearbyMore.left + 6);
+        }
+      }
+    }
+
+    const maxRight = Math.max(16, Math.round(barRect.width - iconSize - 14));
+    return Math.max(14, Math.min(maxRight, rightPx));
+  }
+
   function injectAppleMusicBar() {
     const bar = document.querySelector(".player-bar__floating-player, .player-bar");
     if (!bar) return false;
+    const barRect = bar.getBoundingClientRect();
+    if (barRect.width < 120 || barRect.height < 24) return false;
+
+    const isMini = bar.classList.contains("player-bar--mini-player") || barRect.width < 520;
+    let wrap = queryAllDeep(bar, ".bdv-am-icon")[0] || document.querySelector(".bdv-am-icon");
+    if (!wrap) {
+      wrap = createMusicIconButton(readAppleNowPlaying, "bdv-am-icon", "apple_music_button");
+    }
+
+    if (!isMini) {
+      if (getComputedStyle(bar).position === "static") {
+        bar.style.position = "relative";
+      }
+      wrap.classList.add("bdv-am-float");
+      wrap.dataset.bdvAmMode = "float";
+      if (wrap.parentElement !== bar) {
+        bar.appendChild(wrap);
+      }
+      const nextRight = `${computeAppleFloatRightPx(bar, barRect)}px`;
+      if (wrap.style.right !== nextRight) {
+        wrap.style.right = nextRight;
+      }
+      return true;
+    }
+
+    wrap.classList.remove("bdv-am-float");
+    wrap.style.removeProperty("right");
+    wrap.dataset.bdvAmMode = "mini";
+
     const spot = findAppleMusicAnchor(bar);
     if (!spot?.parent) return false;
-
     const rootNode = spot.parent.getRootNode();
     if (rootNode && rootNode !== document && rootNode.host) {
       ensureShadowStyle(rootNode);
     }
+    if (wrap.parentElement !== spot.parent || (spot.before ? wrap.nextSibling !== spot.before : wrap !== spot.parent.lastElementChild)) {
+      if (spot.before) spot.parent.insertBefore(wrap, spot.before);
+      else spot.parent.appendChild(wrap);
+    }
+    return true;
+  }
 
-    const existing = queryAllDeep(bar, ".bdv-am-icon")[0] || document.querySelector(".bdv-am-icon");
-    if (existing) {
-      if (existing.parentElement === spot.parent && (spot.before ? existing.nextSibling === spot.before : existing === spot.parent.lastElementChild)) {
-        return true;
+  function isAppleMusicPlaylistPage() {
+    return /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:library\/)?playlist\//i.test(location.pathname);
+  }
+
+  function sendBdvDownload(payload) {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "DOWNLOAD", payload }, (res) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, runtimeErr: true });
+          return;
+        }
+        resolve(res || { ok: false, error: "Yanıt alınamadı." });
+      });
+    });
+  }
+
+  function collectAppleMusicPlaylistTracks() {
+    const baseUrl = location.href.split("#")[0];
+    const playlistName = (
+      document.querySelector('[data-testid="non-editable-product-title"], .headings__title, main h1, h1')?.textContent ||
+      "Apple Music Playlist"
+    ).trim();
+    const headerImg = document.querySelector(".headings img, .artwork-component img, main header img");
+    const playlistCover = upgradeMusicCoverUrl(headerImg?.currentSrc || headerImg?.src || "");
+
+    const rows = Array.from(document.querySelectorAll('[data-testid="track-list-item"], .songs-list-row'));
+    const seen = new Set();
+    const tracks = [];
+
+    rows.forEach((row, idx) => {
+      const r = row.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+
+      const titleEl = row.querySelector('[data-testid="track-title"], .songs-list-row__song-name');
+      const title = (titleEl?.getAttribute("aria-label") || titleEl?.textContent || "").trim();
+      if (!title) return;
+
+      let artist = "";
+      const artistLinks = Array.from(
+        row.querySelectorAll('.songs-list-row__by-line a, [data-testid="track-column-secondary"] a, a[href*="/artist/"]')
+      );
+      if (artistLinks.length > 0) {
+        const list = [];
+        artistLinks.forEach((a) => {
+          const t = (a.textContent || "").trim();
+          if (t && !list.some((x) => x.toLowerCase() === t.toLowerCase())) list.push(t);
+        });
+        artist = list.join(", ");
       }
-      if (spot.before) spot.parent.insertBefore(existing, spot.before);
-      else spot.parent.appendChild(existing);
-      return true;
+      if (!artist) {
+        const secEl = row.querySelector('.songs-list-row__by-line, [data-testid="track-column-secondary"], .songs-list-row__col--secondary');
+        artist = (secEl?.textContent || "").replace(/\s+/g, " ").trim();
+      }
+      if (!artist) {
+        const rowAria = (row.getAttribute("aria-label") || "").trim();
+        if (rowAria.toLowerCase().startsWith(`${title.toLowerCase()},`)) {
+          artist = rowAria.slice(title.length + 1).trim();
+        }
+      }
+
+      const albumEl = row.querySelector('[data-testid="track-column-tertiary"], .songs-list-row__col--tertiary');
+      const album = (albumEl?.textContent || "").replace(/\s+/g, " ").trim() || playlistName;
+
+      let duration = 0;
+      const durEl = row.querySelector('[data-testid="track-duration"], .songs-list-row__length, time');
+      if (durEl?.textContent) {
+        duration = parseDurationTextToSec(durEl.textContent);
+      }
+      if (!duration) {
+        const m = (row.textContent || "").match(/\b(\d{1,2}:\d{2})\b/);
+        if (m) duration = parseDurationTextToSec(m[1]);
+      }
+
+      const rowImg = row.querySelector("img");
+      const cover = upgradeMusicCoverUrl(rowImg?.currentSrc || rowImg?.src || "") || playlistCover;
+
+      const songLink = row.querySelector('a[href*="/song/"], a[href*="?i="]');
+      let trackUrl = `${baseUrl}#track=${idx + 1}`;
+      if (songLink?.getAttribute("href")) {
+        try {
+          trackUrl = new URL(songLink.getAttribute("href"), location.origin).toString();
+        } catch {}
+      }
+
+      const sig = `${title.toLowerCase()}||${artist.toLowerCase()}`;
+      if (seen.has(sig)) return;
+      seen.add(sig);
+
+      tracks.push({ url: trackUrl, title, artist, album, duration, cover });
+    });
+
+    return { playlistName, tracks };
+  }
+
+  function createAppleMusicPlaylistButton() {
+    const wrap = document.createElement("div");
+    wrap.className = "bdv-wrap bdv-ig-icon bdv-am-pl-icon";
+    wrap.dataset.bdvInjected = "1";
+    wrap.dataset.bdvPlPath = location.pathname;
+    applyThemeClasses(wrap);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "bdv-btn";
+    btn.setAttribute("aria-label", "Çalma listesini indir");
+    btn.title = "Şipşak — Çalma listesindeki tüm şarkıları indir (320 kbps MP3 + kapak)";
+
+    const bar = document.createElement("span");
+    bar.className = "bdv-bar";
+
+    const content = document.createElement("span");
+    content.className = "bdv-content";
+    content.innerHTML = `${DL_ICON}<span class="bdv-lbl">Liste</span><span class="bdv-pct">0/0</span>`;
+    const lbl = content.querySelector(".bdv-lbl");
+    const pctEl = content.querySelector(".bdv-pct");
+
+    btn.appendChild(bar);
+    btn.appendChild(content);
+    wrap.appendChild(btn);
+
+    let busy = false;
+    let resetTimer = null;
+
+    function resetBtn() {
+      clearTimeout(resetTimer);
+      busy = false;
+      btn.classList.remove("bdv-working", "bdv-ok", "bdv-err");
+      wrap.classList.remove("bdv-active");
+      bar.style.width = "0%";
+      lbl.textContent = "Liste";
+      pctEl.textContent = "0/0";
     }
 
-    const wrap = createMusicIconButton(readAppleNowPlaying, "bdv-am-icon", "apple_music_button");
-    if (spot.before) spot.parent.insertBefore(wrap, spot.before);
-    else spot.parent.appendChild(wrap);
+    ["pointerdown", "mousedown", "pointerup", "mouseup"].forEach((ev) => {
+      btn.addEventListener(ev, (e) => stopBubble(e));
+    });
+
+    btn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (busy) return;
+
+      const { playlistName, tracks } = collectAppleMusicPlaylistTracks();
+      if (tracks.length === 0) {
+        showToast("Çalma listesindeki şarkılar okunamadı. Sayfa yüklendikten sonra tekrar dene.", "err", 4800);
+        return;
+      }
+
+      clearTimeout(resetTimer);
+      busy = true;
+      btn.classList.remove("bdv-ok", "bdv-err");
+      btn.classList.add("bdv-working");
+      wrap.classList.add("bdv-active");
+      pctEl.textContent = `0/${tracks.length}`;
+      bar.style.width = "4%";
+      showToast(`"${playlistName}" sıraya ekleniyor (${tracks.length} şarkı)...`, "ok");
+
+      let queued = 0;
+      let failed = 0;
+      let stoppedOffline = false;
+
+      for (let i = 0; i < tracks.length; i++) {
+        const t = tracks[i];
+        const res = await sendBdvDownload({
+          url: t.url,
+          title: t.title,
+          thumbnail: t.cover || "",
+          format: "audio",
+          quality: "best",
+          fps: "best",
+          bitrate: "320K",
+          music_artist: t.artist || "",
+          music_album: t.album || playlistName,
+          music_duration: Math.max(0, Math.round(Number(t.duration || 0))),
+          source: "apple_music_playlist",
+        });
+
+        if (res?.runtimeErr) {
+          stoppedOffline = true;
+          showToast("Eklentiyi chrome://extensions sayfasından yenile.", "err", 5200);
+          break;
+        }
+        if (res?.offline) {
+          stoppedOffline = true;
+          showToast("Şipşak uygulaması kapalı. Açıp tekrar dene.", "err", 5200);
+          break;
+        }
+        if (res?.ok) {
+          queued += 1;
+        } else {
+          failed += 1;
+        }
+        pctEl.textContent = `${queued}/${tracks.length}`;
+        bar.style.width = `${Math.round(((i + 1) / tracks.length) * 100)}%`;
+        if (i < tracks.length - 1) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+      }
+
+      busy = false;
+      btn.classList.remove("bdv-working");
+      const ok = !stoppedOffline && queued > 0;
+      btn.classList.toggle("bdv-ok", ok);
+      btn.classList.toggle("bdv-err", !ok);
+      bar.style.width = ok ? "100%" : "0%";
+      lbl.textContent = ok ? "✓" : "!";
+
+      if (!stoppedOffline && queued > 0) {
+        const msg = failed > 0
+          ? `${queued} şarkı sıraya eklendi (${failed} eklenemedi).`
+          : `${queued} şarkı sıraya eklendi! Şipşak'ta sırayla inecek.`;
+        showToast(msg, "ok", 5200);
+      }
+      resetTimer = setTimeout(resetBtn, 3600);
+    });
+
+    return wrap;
+  }
+
+  function findApplePlaylistHeaderActionRow() {
+    const playRe = /^(play|oynat|çal|resume|devam\s*et)$/i;
+    const buttons = Array.from(document.querySelectorAll('main button, button[data-testid="play-button"]')).filter((b) => {
+      if (b.closest('.bdv-wrap, .player-bar, .player-bar__floating-player, [data-testid="track-list-item"], .songs-list-row, .songs-list')) {
+        return false;
+      }
+      const r = b.getBoundingClientRect();
+      if (r.width < 56 || r.height < 28 || r.top < 0 || r.top > window.innerHeight * 0.85) return false;
+      const txt = (b.textContent || "").replace(/\s+/g, " ").trim();
+      const aria = (b.getAttribute("aria-label") || "").trim();
+      const tid = b.getAttribute("data-testid") || "";
+      return playRe.test(txt) || playRe.test(aria) || /^(play|oynat|çal)\b/i.test(aria) || tid === "play-button";
+    });
+
+    const playBtn = buttons[0];
+    if (!playBtn) return null;
+
+    let row = playBtn.parentElement;
+    for (let i = 0; i < 4 && row && row !== document.body; i++) {
+      const st = getComputedStyle(row);
+      const visibleBtns = Array.from(row.querySelectorAll("button")).filter((b) => {
+        if (b.closest(".bdv-wrap")) return false;
+        const r = b.getBoundingClientRect();
+        return r.width > 18 && r.height > 18;
+      });
+      if ((st.display === "flex" || st.display === "inline-flex") && st.flexDirection !== "column" && visibleBtns.length >= 2) {
+        return { row, playBtn };
+      }
+      row = row.parentElement;
+    }
+
+    return playBtn.parentElement ? { row: playBtn.parentElement, playBtn } : null;
+  }
+
+  function injectAppleMusicPlaylistButton() {
+    if (!isAppleMusicPlaylistPage()) {
+      document.querySelectorAll(".bdv-am-pl-icon").forEach((el) => el.remove());
+      return false;
+    }
+
+    const found = findApplePlaylistHeaderActionRow();
+    if (!found?.row) return false;
+
+    const { row, playBtn } = found;
+    const playH = Math.max(32, Math.min(44, Math.round(playBtn.getBoundingClientRect().height || 40)));
+    const rowSt = getComputedStyle(row);
+    const gapPx = parseFloat(rowSt.columnGap || rowSt.gap || "0") || 0;
+
+    let wrap = document.querySelector(".bdv-am-pl-icon");
+    if (!wrap) {
+      wrap = createAppleMusicPlaylistButton();
+    } else if (wrap.dataset.bdvPlPath !== location.pathname) {
+      wrap.dataset.bdvPlPath = location.pathname;
+    }
+
+    wrap.style.setProperty("--bdv-pl-size", `${playH}px`);
+    wrap.style.marginLeft = gapPx >= 6 ? "0px" : "8px";
+
+    if (wrap.parentElement !== row) {
+      row.appendChild(wrap);
+    }
     return true;
   }
 
@@ -2678,6 +3010,7 @@
       injectSpotifyBar();
     } else if (gKey === "apple_music") {
       injectAppleMusicBar();
+      injectAppleMusicPlaylistButton();
     }
 
     clearAllOverlays(false);

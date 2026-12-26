@@ -261,22 +261,146 @@
   height: 18px;
   stroke-width: 1.9;
 }
+.bdv-wrap.bdv-ig-icon.bdv-am-icon {
+  margin: 0;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon.bdv-am-float {
+  position: absolute !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  z-index: 25 !important;
+  pointer-events: auto !important;
+}
 .bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn {
   color: rgba(255, 255, 255, 0.88);
-  width: 30px;
-  height: 30px;
-  padding: 0;
+  width: 28px !important;
+  min-width: 28px !important;
+  max-width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
 }
 .bdv-wrap.bdv-ig-icon.bdv-am-icon.bdv-light .bdv-btn {
   color: rgba(29, 29, 31, 0.85);
 }
 .bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn:hover {
-  opacity: 0.75;
+  opacity: 0.78;
 }
 .bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.9;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-working,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-ok,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-err {
+  width: 28px !important;
+  min-width: 28px !important;
+  max-width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+  overflow: hidden;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon.bdv-light .bdv-btn.bdv-working,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon.bdv-light .bdv-btn.bdv-ok,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon.bdv-light .bdv-btn.bdv-err {
+  background: rgba(0, 0, 0, 0.12) !important;
+  border: 1px solid rgba(0, 0, 0, 0.2) !important;
+  color: #1d1d1f !important;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-working svg,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-ok svg,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-err svg {
+  display: none !important;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-working .bdv-pct {
+  display: inline;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-ok .bdv-lbl,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn.bdv-err .bdv-lbl {
+  display: inline;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Apple Music çalma listesi başlığı: Play/✓ yanındaki yuvarlak indirme butonu */
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin: 0;
+  vertical-align: middle;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn {
+  width: var(--bdv-pl-size, 40px);
+  height: var(--bdv-pl-size, 40px);
+  min-width: var(--bdv-pl-size, 40px);
+  padding: 0;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+  overflow: hidden;
+  transition: background 0.16s ease, transform 0.12s ease, opacity 0.16s ease;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn:hover {
+  background: rgba(255, 255, 255, 0.22) !important;
+  opacity: 1 !important;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn:active {
+  transform: scale(0.95);
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon.bdv-light .bdv-btn {
+  background: rgba(0, 0, 0, 0.08) !important;
+  border: 1px solid rgba(0, 0, 0, 0.12) !important;
+  color: #1d1d1f !important;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn svg {
   width: 18px;
   height: 18px;
-  stroke-width: 1.9;
+  stroke-width: 2;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-working {
+  width: auto;
+  min-width: 62px;
+  height: var(--bdv-pl-size, 40px);
+  padding: 0 12px;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-working svg,
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-ok svg,
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-err svg {
+  display: none;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-working .bdv-pct {
+  display: inline;
+  font-size: 12px;
+  font-weight: 700;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-ok,
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-err {
+  width: var(--bdv-pl-size, 40px);
+  min-width: var(--bdv-pl-size, 40px);
+  height: var(--bdv-pl-size, 40px);
+  padding: 0;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-ok .bdv-lbl,
+.bdv-wrap.bdv-ig-icon.bdv-am-pl-icon .bdv-btn.bdv-err .bdv-lbl {
+  display: inline;
+  font-size: 16px;
+  font-weight: 700;
 }
 .bdv-wrap.bdv-ig-icon .bdv-btn.bdv-working svg {
   width: 14px;
