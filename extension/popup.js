@@ -135,7 +135,7 @@ dlBtn.addEventListener("click", () => {
 
 checkConn();
 
-const SITE_KEYS = ["instagram", "x", "reddit", "rule34", "pornhub", "youtube", "tiktok"];
+const SITE_KEYS = ["instagram", "x", "reddit", "rule34", "pornhub", "youtube", "tiktok", "spotify", "apple_music"];
 
 function normalizeBtnCfg(raw) {
   const src = raw && typeof raw === "object" ? raw : {};

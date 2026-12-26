@@ -172,6 +172,8 @@
     "rule34",
     "pornhub",
     "tiktok",
+    "spotify",
+    "apple_music",
   ]);
 
   const DEFAULT_BTN_CFG = {
@@ -185,6 +187,8 @@
       pornhub: true,
       youtube: true,
       tiktok: true,
+      spotify: true,
+      apple_music: true,
     },
   };
 
@@ -233,6 +237,8 @@
     if (h.includes("rule34")) return "rule34";
     if (h.includes("pornhub.")) return "pornhub";
     if (h.includes("tiktok.com")) return "tiktok";
+    if (h === "open.spotify.com" || h.endsWith(".spotify.com")) return "spotify";
+    if (h === "music.apple.com") return "apple_music";
     return "generic";
   }
 
@@ -2264,6 +2270,326 @@
     });
   }
 
+  function parseDurationTextToSec(raw) {
+    const clean = String(raw || "").trim();
+    const m = clean.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$/);
+    if (!m) return 0;
+    const h = Number(m[1] || 0);
+    const min = Number(m[2] || 0);
+    const sec = Number(m[3] || 0);
+    return h * 3600 + min * 60 + sec;
+  }
+
+  function upgradeMusicCoverUrl(raw) {
+    const u = String(raw || "").trim();
+    if (!u) return "";
+    if (u.includes("i.scdn.co/image/")) {
+      return u
+        .replace("ab67616d000011eb", "ab67616d0000b273")
+        .replace("ab67616d00004851", "ab67616d0000b273");
+    }
+    if (u.includes("mzstatic.com/image/thumb/")) {
+      return u.replace(/\/\d+x\d+bb(\.[a-z0-9]+)(\?.*)?$/i, "/1000x1000bb$1$2");
+    }
+    return u;
+  }
+
+  function readSpotifyNowPlaying() {
+    const bar =
+      document.querySelector('aside[data-testid="now-playing-bar"], [data-testid="now-playing-bar"], footer') ||
+      document;
+    const ms = navigator.mediaSession?.metadata || null;
+    const titleEl = bar.querySelector('[data-testid="context-item-link"], a[href*="/track/"]');
+    const title = (titleEl?.textContent || ms?.title || "").trim();
+
+    const artistNodes = Array.from(
+      bar.querySelectorAll('[data-testid="context-item-info-artist"], a[href*="/artist/"]')
+    );
+    const artistList = [];
+    artistNodes.forEach((a) => {
+      const t = (a.textContent || "").trim();
+      if (t && !artistList.some((x) => x.toLowerCase() === t.toLowerCase())) {
+        artistList.push(t);
+      }
+    });
+    const artist = artistList.join(", ") || (ms?.artist || "").trim();
+    const album = (ms?.album || "").trim();
+
+    const durText = bar.querySelector('[data-testid="playback-duration"]')?.textContent || "";
+    const duration = parseDurationTextToSec(durText);
+
+    const imgEl = bar.querySelector('[data-testid="now-playing-widget"] img, img');
+    const coverRaw = imgEl?.src || ms?.artwork?.[ms.artwork.length - 1]?.src || ms?.artwork?.[0]?.src || "";
+    const cover = upgradeMusicCoverUrl(coverRaw);
+
+    const hrefRaw = titleEl?.getAttribute("href") || "";
+    let url = location.href;
+    if (/\/track\/[A-Za-z0-9]+/i.test(hrefRaw)) {
+      try { url = new URL(hrefRaw, location.origin).toString(); } catch {}
+    }
+
+    return { url, title, artist, album, duration, cover };
+  }
+
+  function readAppleNowPlaying() {
+    const ms = navigator.mediaSession?.metadata || null;
+    let title = (ms?.title || "").trim();
+    let artist = (ms?.artist || "").trim();
+    const album = (ms?.album || "").trim();
+    const msArt = ms?.artwork?.[ms.artwork.length - 1]?.src || ms?.artwork?.[0]?.src || "";
+    let cover = upgradeMusicCoverUrl(msArt);
+
+    if (!title) {
+      const bar = document.querySelector(".player-bar__floating-player, .player-bar");
+      const metaEl = bar?.querySelector('[data-testid="mini-player-metadata"], amp-lcd, .lcd__content');
+      const lines = (metaEl?.innerText || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      if (lines[0]) title = lines[0];
+      if (!artist && lines[1]) artist = lines[1];
+      if (!cover) {
+        const img = bar?.querySelector("img");
+        if (img?.src) cover = upgradeMusicCoverUrl(img.src);
+      }
+    }
+
+    return {
+      url: location.href,
+      title,
+      artist,
+      album,
+      duration: 0,
+      cover,
+    };
+  }
+
+  function createMusicIconButton(getMeta, extraClass, source) {
+    const wrap = document.createElement("div");
+    wrap.className = `bdv-wrap bdv-ig-icon ${extraClass}`;
+    wrap.dataset.bdvInjected = "1";
+    applyThemeClasses(wrap);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "bdv-btn";
+    btn.setAttribute("aria-label", "Çalan şarkıyı en yüksek kalite indir");
+    btn.title = "Şipşak — Çalan şarkıyı en yüksek kalite indir (320 kbps MP3 + kapak)";
+
+    const bar = document.createElement("span");
+    bar.className = "bdv-bar";
+
+    const content = document.createElement("span");
+    content.className = "bdv-content";
+    content.innerHTML = `${DL_ICON}<span class="bdv-lbl">İndir</span><span class="bdv-pct">0%</span>`;
+    const lbl = content.querySelector(".bdv-lbl");
+    const pctEl = content.querySelector(".bdv-pct");
+
+    btn.appendChild(bar);
+    btn.appendChild(content);
+    wrap.appendChild(btn);
+
+    let pollTimer = null, resetTimer = null, busy = false;
+
+    function resetBtn() {
+      clearInterval(pollTimer);
+      clearTimeout(resetTimer);
+      busy = false;
+      btn.classList.remove("bdv-working", "bdv-ok", "bdv-err");
+      wrap.classList.remove("bdv-active");
+      bar.style.width = "0%";
+      lbl.textContent = "İndir";
+      pctEl.textContent = "0%";
+    }
+
+    function setWorking(pct) {
+      btn.classList.remove("bdv-ok", "bdv-err");
+      btn.classList.add("bdv-working");
+      wrap.classList.add("bdv-active");
+      const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+      bar.style.width = `${safePct}%`;
+      pctEl.textContent = `${safePct.toFixed(0)}%`;
+    }
+
+    function setFinished(ok) {
+      clearInterval(pollTimer);
+      busy = false;
+      btn.classList.remove("bdv-working");
+      btn.classList.toggle("bdv-ok", ok);
+      btn.classList.toggle("bdv-err", !ok);
+      bar.style.width = ok ? "100%" : "0%";
+      lbl.textContent = ok ? "✓" : "!";
+      resetTimer = setTimeout(resetBtn, ok ? 3200 : 4000);
+    }
+
+    function startPolling() {
+      clearInterval(pollTimer);
+      let ticks = 0, offlineHits = 0;
+      pollTimer = setInterval(() => {
+        ticks += 1;
+        if (ticks > 360) { resetBtn(); return; }
+        chrome.runtime.sendMessage({ type: "STATUS" }, (res) => {
+          if (chrome.runtime.lastError || !res?.online || !res.data) {
+            offlineHits += 1;
+            if (offlineHits >= 4) resetBtn();
+            return;
+          }
+          offlineHits = 0;
+          const s = res.data;
+          if (s.active) {
+            setWorking(Number(s.percent || 0));
+          } else if (s.last_ok) {
+            setFinished(true);
+            showToast(s.last_msg || "Şarkı indirildi!", "ok");
+          } else if (s.last_error) {
+            setFinished(false);
+            showToast(s.last_error, "err", 5200);
+          }
+        });
+      }, 600);
+    }
+
+    ["pointerdown", "mousedown", "pointerup", "mouseup"].forEach((ev) => {
+      btn.addEventListener(ev, (e) => stopBubble(e));
+    });
+
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (busy) return;
+      const meta = getMeta();
+      if (!meta || !meta.title) {
+        showToast("Şu an çalan şarkı bilgisi bulunamadı.", "err");
+        return;
+      }
+      clearTimeout(resetTimer);
+      busy = true;
+      setWorking(4);
+      const payload = {
+        url: meta.url || location.href,
+        title: meta.title,
+        thumbnail: meta.cover || "",
+        format: "audio",
+        quality: "best",
+        fps: "best",
+        bitrate: "320K",
+        music_artist: meta.artist || "",
+        music_album: meta.album || "",
+        music_duration: Math.max(0, Math.round(Number(meta.duration || 0))),
+        source,
+      };
+      chrome.runtime.sendMessage({ type: "DOWNLOAD", payload }, (res) => {
+        if (chrome.runtime.lastError) {
+          setFinished(false);
+          showToast("Eklentiyi chrome://extensions sayfasından yenile.", "err");
+          return;
+        }
+        if (res?.ok) {
+          setWorking(8);
+          showToast(`Başlatıldı: ${meta.artist ? `${meta.artist} - ` : ""}${meta.title}`, "ok");
+          startPolling();
+        } else {
+          setFinished(false);
+          showToast(
+            res?.offline ? "Şipşak uygulaması kapalı. Açıp tekrar dene." : res?.error || "İndirme başlatılamadı.",
+            "err",
+            5200
+          );
+        }
+      });
+    });
+
+    return wrap;
+  }
+
+  function injectSpotifyBar() {
+    const volBar = document.querySelector('[data-testid="volume-bar"]');
+    const volBtn =
+      volBar ||
+      document.querySelector('[data-testid="volume-bar-toggle-mute-button"]') ||
+      Array.from(document.querySelectorAll('aside[data-testid="now-playing-bar"] button[aria-label], footer button[aria-label]')).find((b) =>
+        /(^|[^a-z])(volume|mute|sessiz|ses)([^a-z]|$)/i.test(b.getAttribute("aria-label") || "")
+      );
+    if (!volBtn) return false;
+
+    const anchor = volBar && volBar.parentElement ? volBar : volBtn;
+    const parent = anchor.parentElement;
+    if (!parent) return false;
+
+    const existing = document.querySelector(".bdv-sp-icon");
+    if (existing) {
+      if (existing.parentElement === parent && existing.nextElementSibling === anchor) return true;
+      parent.insertBefore(existing, anchor);
+      return true;
+    }
+
+    const wrap = createMusicIconButton(readSpotifyNowPlaying, "bdv-sp-icon", "spotify_button");
+    parent.insertBefore(wrap, anchor);
+    return true;
+  }
+
+  function findAppleMusicAnchor(bar) {
+    const volRe = /(^|[^a-z])(volume|mute|ses|sessiz)([^a-z]|$)/i;
+    const queueRe = /(^|[^a-z])(up\s*next|queue|s[ıi]ra|lyrics|s[öo]z)([^a-z]|$)/i;
+    const candidates = queryAllDeep(bar, 'button, [role="button"], input[type="range"], amp-playback-controls-volume');
+
+    let volEl = candidates.find((el) => {
+      const s = `${el.tagName} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("data-testid") || ""} ${String(el.className || "")}`;
+      return volRe.test(s);
+    });
+    if (!volEl) {
+      volEl = candidates.find((el) => {
+        const s = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("data-testid") || ""} ${String(el.className || "")}`;
+        return queueRe.test(s);
+      });
+    }
+    if (volEl) {
+      let node = volEl;
+      for (let i = 0; i < 3 && node.parentElement && node.parentElement !== bar; i++) {
+        const st = getComputedStyle(node.parentElement);
+        if ((st.display === "flex" || st.display === "inline-flex") && st.flexDirection !== "column") {
+          return { parent: node.parentElement, before: node };
+        }
+        node = node.parentElement;
+      }
+      if (volEl.parentElement) return { parent: volEl.parentElement, before: volEl };
+    }
+
+    const skip = bar.querySelector(".skip");
+    if (skip && skip.parentElement) {
+      return { parent: skip.parentElement, before: skip.nextSibling };
+    }
+    const playWrap = bar.querySelector("amp-playback-controls-play");
+    if (playWrap && playWrap.parentElement) {
+      return { parent: playWrap.parentElement, before: playWrap };
+    }
+    return { parent: bar, before: null };
+  }
+
+  function injectAppleMusicBar() {
+    const bar = document.querySelector(".player-bar__floating-player, .player-bar");
+    if (!bar) return false;
+    const spot = findAppleMusicAnchor(bar);
+    if (!spot?.parent) return false;
+
+    const rootNode = spot.parent.getRootNode();
+    if (rootNode && rootNode !== document && rootNode.host) {
+      ensureShadowStyle(rootNode);
+    }
+
+    const existing = queryAllDeep(bar, ".bdv-am-icon")[0] || document.querySelector(".bdv-am-icon");
+    if (existing) {
+      if (existing.parentElement === spot.parent && (spot.before ? existing.nextSibling === spot.before : existing === spot.parent.lastElementChild)) {
+        return true;
+      }
+      if (spot.before) spot.parent.insertBefore(existing, spot.before);
+      else spot.parent.appendChild(existing);
+      return true;
+    }
+
+    const wrap = createMusicIconButton(readAppleNowPlaying, "bdv-am-icon", "apple_music_button");
+    if (spot.before) spot.parent.insertBefore(wrap, spot.before);
+    else spot.parent.appendChild(wrap);
+    return true;
+  }
+
   function scan() {
     if (!btnCfgLoaded) return;
     if (!isCurrentSiteAllowed()) {
@@ -2348,6 +2674,10 @@
       injectRule34Bar();
     } else if (gKey === "pornhub") {
       injectPornhubBar();
+    } else if (gKey === "spotify") {
+      injectSpotifyBar();
+    } else if (gKey === "apple_music") {
+      injectAppleMusicBar();
     }
 
     clearAllOverlays(false);

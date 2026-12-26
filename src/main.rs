@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.32";
+const CURRENT_VERSION: &str = "1.12.33";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -123,6 +123,9 @@ struct DownloadOptions {
     compress_preset: String, // "crf23" | "crf28" | "crf32" | "target_mb"
     compress_target_mb: u32,
     compress_codec: String, // "h264" | "h265"
+    music_artist: String,
+    music_album: String,
+    music_duration: u64,
     source: String,
 }
 
@@ -192,6 +195,12 @@ struct BridgeDownloadReq {
     compress_target_mb: Option<f64>,
     #[serde(default)]
     compress_codec: Option<String>,
+    #[serde(default)]
+    music_artist: Option<String>,
+    #[serde(default)]
+    music_album: Option<String>,
+    #[serde(default)]
+    music_duration: Option<u64>,
     #[serde(default = "default_bridge_source")]
     source: String,
 }
@@ -1969,6 +1978,980 @@ fn run_download_local(
     Ok(msg)
 }
 
+struct MusicMeta {
+    title: String,
+    artist: String,
+    album: String,
+    duration_sec: u64,
+    cover_url: String,
+}
+
+fn is_music_stream_url(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    low.contains("://open.spotify.com/") || low.contains("://music.apple.com/")
+}
+
+fn music_set_progress(
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
+    stage: &str,
+    pct: f32,
+) {
+    let clamped = pct.clamp(0.0, 100.0);
+    if let Ok(mut b) = bridge.lock() {
+        b.stage = stage.to_string();
+        b.percent = clamped;
+        b.speed.clear();
+        b.eta.clear();
+    }
+    if let Ok(mut q) = queue.inner.lock() {
+        if let Some(item) = q.items.iter_mut().find(|it| it.id == job_id) {
+            item.stage = stage.to_string();
+            item.percent = clamped;
+            item.speed.clear();
+            item.eta.clear();
+        }
+    }
+}
+
+fn curl_fetch_text(url: &str) -> Result<String, String> {
+    let out = silent_cmd("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "12",
+            "-A",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("curl.exe çalıştırılamadı: {}", e))?;
+    if !out.status.success() {
+        return Err(format!("HTTP hatası ({})", url));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn curl_download_file(url: &str, dest: &Path) -> bool {
+    if url.trim().is_empty() {
+        return false;
+    }
+    let ok = silent_cmd("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "15",
+            "-A",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "-o",
+            &dest.to_string_lossy(),
+            url,
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    ok && fs::metadata(dest).map(|m| m.len() > 512).unwrap_or(false)
+}
+
+fn upgrade_cover_url(raw: &str) -> String {
+    let u = raw.trim();
+    if u.contains("i.scdn.co/image/") {
+        return u
+            .replace("ab67616d000011eb", "ab67616d0000b273")
+            .replace("ab67616d00004851", "ab67616d0000b273");
+    }
+    if u.contains("mzstatic.com/image/thumb/") {
+        if let Some(pos) = u.rfind('/') {
+            let tail = &u[pos + 1..];
+            if let Some(dot) = tail.rfind('.') {
+                let stem = &tail[..dot];
+                let ext = &tail[dot..];
+                if stem.ends_with("bb") && stem.contains('x') {
+                    return format!("{}/1000x1000bb{}", &u[..pos], ext);
+                }
+            }
+        }
+    }
+    u.to_string()
+}
+
+fn decode_html_entities(input: &str) -> String {
+    let mut s = input
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    while let Some(start) = s.find("&#") {
+        let rest = &s[start + 2..];
+        let Some(semi) = rest.find(';') else { break };
+        if semi == 0 || semi > 8 {
+            break;
+        }
+        let code_str = &rest[..semi];
+        let ch_opt = if let Some(hex) = code_str.strip_prefix('x').or_else(|| code_str.strip_prefix('X')) {
+            u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+        } else {
+            code_str.parse::<u32>().ok().and_then(char::from_u32)
+        };
+        if let Some(ch) = ch_opt {
+            s.replace_range(start..start + 2 + semi + 1, &ch.to_string());
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn extract_tag_attr(tag: &str, attr_name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle_eq = format!("{}=", attr_name.to_ascii_lowercase());
+    let mut off = 0;
+    while let Some(rel) = lower[off..].find(&needle_eq) {
+        let idx = off + rel;
+        let prev_ok = idx == 0
+            || lower.as_bytes()[idx - 1].is_ascii_whitespace()
+            || lower.as_bytes()[idx - 1] == b'<';
+        if prev_ok {
+            let val_start = idx + needle_eq.len();
+            let rest = &tag[val_start..];
+            let mut chars = rest.chars();
+            let quote = chars.next()?;
+            if quote == '"' || quote == '\'' {
+                let inner = &rest[quote.len_utf8()..];
+                let end = inner.find(quote)?;
+                return Some(decode_html_entities(&inner[..end]));
+            }
+        }
+        off = idx + needle_eq.len();
+    }
+    None
+}
+
+fn extract_meta_content(html: &str, prop_name: &str) -> Option<String> {
+    let target = prop_name.to_ascii_lowercase();
+    let lower = html.to_ascii_lowercase();
+    let mut off = 0;
+    while let Some(rel) = lower[off..].find("<meta") {
+        let start = off + rel;
+        let Some(end_rel) = html[start..].find('>') else { break };
+        let tag = &html[start..start + end_rel + 1];
+        let p = extract_tag_attr(tag, "property").or_else(|| extract_tag_attr(tag, "name"));
+        if p.as_deref().map(|v| v.to_ascii_lowercase() == target).unwrap_or(false) {
+            if let Some(val) = extract_tag_attr(tag, "content") {
+                if !val.trim().is_empty() {
+                    return Some(val.trim().to_string());
+                }
+            }
+        }
+        off = start + end_rel + 1;
+    }
+    None
+}
+
+fn extract_json_str(src: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{}\"", key);
+    let mut off = 0;
+    while let Some(rel) = src[off..].find(&needle) {
+        let after_key = off + rel + needle.len();
+        let rest = src[after_key..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let val_part = after_colon.trim_start();
+            if let Some(inner) = val_part.strip_prefix('"') {
+                let mut out = String::new();
+                let mut chars = inner.chars();
+                while let Some(ch) = chars.next() {
+                    if ch == '"' {
+                        return Some(out);
+                    }
+                    if ch == '\\' {
+                        match chars.next() {
+                            Some('"') => out.push('"'),
+                            Some('\\') => out.push('\\'),
+                            Some('/') => out.push('/'),
+                            Some('n') => out.push('\n'),
+                            Some('r') => out.push('\r'),
+                            Some('t') => out.push('\t'),
+                            Some('u') => {
+                                let mut hex = String::with_capacity(4);
+                                for _ in 0..4 {
+                                    if let Some(h) = chars.next() {
+                                        hex.push(h);
+                                    }
+                                }
+                                if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                                    if let Some(uch) = char::from_u32(code) {
+                                        out.push(uch);
+                                    }
+                                }
+                            }
+                            Some(other) => out.push(other),
+                            None => break,
+                        }
+                    } else {
+                        out.push(ch);
+                    }
+                }
+            }
+        }
+        off = after_key;
+    }
+    None
+}
+
+fn extract_json_u64(src: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{}\"", key);
+    let mut off = 0;
+    while let Some(rel) = src[off..].find(&needle) {
+        let after_key = off + rel + needle.len();
+        let rest = src[after_key..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let val_part = after_colon.trim_start().trim_start_matches('"');
+            let digits: String = val_part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                if let Ok(n) = digits.parse::<u64>() {
+                    return Some(n);
+                }
+            }
+        }
+        off = after_key;
+    }
+    None
+}
+
+fn extract_spotify_embed_artists(html: &str) -> Vec<String> {
+    let Some(pos) = html.find("\"artists\":[") else {
+        return Vec::new();
+    };
+    let rest = &html[pos + "\"artists\":".len()..];
+    let mut depth = 0i32;
+    let mut end_idx = None;
+    for (i, ch) in rest.char_indices() {
+        if ch == '[' {
+            depth += 1;
+        } else if ch == ']' {
+            depth -= 1;
+            if depth == 0 {
+                end_idx = Some(i + 1);
+                break;
+            }
+        }
+    }
+    let slice = match end_idx {
+        Some(e) => &rest[..e],
+        None => return Vec::new(),
+    };
+    let mut artists = Vec::new();
+    let mut off = 0;
+    while let Some(rel) = slice[off..].find("\"name\"") {
+        let sub = &slice[off + rel..];
+        if let Some(name) = extract_json_str(sub, "name") {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && !artists.iter().any(|a: &String| a.eq_ignore_ascii_case(trimmed)) {
+                artists.push(trimmed.to_string());
+            }
+        }
+        off += rel + 6;
+    }
+    artists
+}
+
+fn parse_spotify_track_id(url: &str) -> Option<String> {
+    let idx = url.find("/track/")?;
+    let after = &url[idx + "/track/".len()..];
+    let id: String = after.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    if id.len() >= 10 { Some(id) } else { None }
+}
+
+fn parse_apple_track_id(url: &str) -> Option<String> {
+    if let Some((_, query)) = url.split_once('?') {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "i" {
+                    let digits: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if !digits.is_empty() {
+                        return Some(digits);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(idx) = url.find("/song/") {
+        let path_part = url[idx + "/song/".len()..].split('?').next().unwrap_or("");
+        let last = path_part.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        if !last.is_empty() && last.chars().all(|c| c.is_ascii_digit()) {
+            return Some(last.to_string());
+        }
+    }
+    None
+}
+
+fn fetch_spotify_meta(url: &str) -> Result<MusicMeta, String> {
+    let track_id = parse_spotify_track_id(url).ok_or_else(|| {
+        "Spotify için tek bir şarkı linki (/track/...) yapıştır veya şarkıyı tarayıcıda çalıp ses ikonunun yanındaki İndir butonuna tıkla.".to_string()
+    })?;
+
+    let mut meta = MusicMeta {
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        duration_sec: 0,
+        cover_url: String::new(),
+    };
+
+    let oembed_url = format!(
+        "https://open.spotify.com/oembed?url=https://open.spotify.com/track/{}",
+        track_id
+    );
+    if let Ok(raw) = curl_fetch_text(&oembed_url) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(t) = v.get("title").and_then(|x| x.as_str()) {
+                meta.title = t.trim().to_string();
+            }
+            if let Some(img) = v.get("thumbnail_url").and_then(|x| x.as_str()) {
+                meta.cover_url = img.trim().to_string();
+            }
+        }
+    }
+
+    let embed_url = format!("https://open.spotify.com/embed/track/{}", track_id);
+    if let Ok(html) = curl_fetch_text(&embed_url) {
+        if meta.title.is_empty() {
+            if let Some(t) = extract_json_str(&html, "name").or_else(|| extract_json_str(&html, "title")) {
+                meta.title = t.trim().to_string();
+            }
+        }
+        let artists = extract_spotify_embed_artists(&html);
+        if !artists.is_empty() {
+            meta.artist = artists.join(", ");
+        } else if let Some(sub) = extract_json_str(&html, "subtitle") {
+            meta.artist = sub.trim().to_string();
+        }
+        if let Some(ms) = extract_json_u64(&html, "duration") {
+            if ms >= 5000 {
+                meta.duration_sec = ms / 1000;
+            }
+        }
+    }
+
+    if meta.title.is_empty() || meta.artist.is_empty() || meta.cover_url.is_empty() {
+        let track_url = format!("https://open.spotify.com/track/{}", track_id);
+        if let Ok(html) = curl_fetch_text(&track_url) {
+            if meta.title.is_empty() {
+                if let Some(t) = extract_meta_content(&html, "og:title") {
+                    meta.title = t.split(" - song").next().unwrap_or(&t).trim().to_string();
+                }
+            }
+            if meta.cover_url.is_empty() {
+                if let Some(img) = extract_meta_content(&html, "og:image") {
+                    meta.cover_url = img;
+                }
+            }
+            if meta.artist.is_empty() {
+                if let Some(desc) = extract_meta_content(&html, "og:description") {
+                    let parts: Vec<&str> = desc.split('·').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+                    if parts.len() >= 2 {
+                        let first_low = parts[0].to_ascii_lowercase();
+                        if first_low.contains("listen to") || first_low == "song" || first_low == "şarkı" {
+                            meta.artist = parts[1].to_string();
+                        } else {
+                            meta.artist = parts[0].to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if meta.title.is_empty() {
+        return Err("Spotify şarkı bilgisi alınamadı. Şarkıyı tarayıcıda çalıp ses ikonunun yanındaki İndir butonunu deneyebilirsin.".to_string());
+    }
+    Ok(meta)
+}
+
+fn fetch_apple_meta(url: &str) -> Result<MusicMeta, String> {
+    let track_id = parse_apple_track_id(url).ok_or_else(|| {
+        "Apple Music için tek bir şarkı linki yapıştır veya şarkıyı tarayıcıda çalıp ses ikonunun yanındaki İndir butonuna tıkla.".to_string()
+    })?;
+
+    let mut meta = MusicMeta {
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        duration_sec: 0,
+        cover_url: String::new(),
+    };
+
+    for endpoint in [
+        format!("https://itunes.apple.com/lookup?id={}&entity=song", track_id),
+        format!("https://itunes.apple.com/lookup?id={}&entity=song&country=tr", track_id),
+    ] {
+        if let Ok(raw) = curl_fetch_text(&endpoint) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(item) = v.get("results").and_then(|x| x.as_array()).and_then(|a| a.first()) {
+                    meta.title = item.get("trackName").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    meta.artist = item.get("artistName").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    meta.album = item.get("collectionName").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    meta.duration_sec = item
+                        .get("trackTimeMillis")
+                        .and_then(|x| x.as_u64())
+                        .map(|ms| ms / 1000)
+                        .unwrap_or(0);
+                    meta.cover_url = item.get("artworkUrl100").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    if !meta.title.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if meta.title.is_empty() {
+        if let Ok(html) = curl_fetch_text(url) {
+            if let Some(t) = extract_meta_content(&html, "og:title") {
+                meta.title = t
+                    .replace("on Apple Music", "")
+                    .replace("Apple Music'te", "")
+                    .trim()
+                    .to_string();
+            }
+            if meta.cover_url.is_empty() {
+                if let Some(img) = extract_meta_content(&html, "og:image") {
+                    meta.cover_url = img;
+                }
+            }
+        }
+    }
+
+    if meta.title.is_empty() {
+        return Err("Apple Music şarkı bilgisi alınamadı.".to_string());
+    }
+    Ok(meta)
+}
+
+fn norm_match_str(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars().flat_map(|c| c.to_lowercase()) {
+        if ch == '\u{0307}' {
+            continue;
+        }
+        let mapped = match ch {
+            'ğ' => 'g',
+            'ü' => 'u',
+            'ş' => 's',
+            'ı' => 'i',
+            'ö' => 'o',
+            'ç' => 'c',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        };
+        out.push(mapped);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sanitize_music_filename(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control() {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    let limited: String = trimmed.chars().take(130).collect();
+    if limited.is_empty() {
+        "Sarki".to_string()
+    } else {
+        limited
+    }
+}
+
+fn unique_mp3_path(dir: &Path, stem: &str) -> PathBuf {
+    let first = dir.join(format!("{}.mp3", stem));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=999 {
+        let cand = dir.join(format!("{} ({}).mp3", stem, n));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    dir.join(format!("{} ({}).mp3", stem, now_secs()))
+}
+
+fn parse_ytdlp_percent(line: &str) -> Option<f32> {
+    let idx = line.find('%')?;
+    let bytes = line.as_bytes();
+    let mut start = idx;
+    while start > 0 {
+        let b = bytes[start - 1];
+        if b.is_ascii_digit() || b == b'.' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    if start == idx {
+        return None;
+    }
+    line[start..idx].parse::<f32>().ok()
+}
+
+fn find_music_raw_file(dir: &Path, prefix: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut best: Option<(u64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(prefix) || name.ends_with(".part") || name.ends_with(".ytdl") {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(md) = entry.metadata() {
+            if md.is_file() && md.len() > 0 {
+                if best.as_ref().map(|(sz, _)| md.len() > *sz).unwrap_or(true) {
+                    best = Some((md.len(), path));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn find_best_youtube_audio_match(
+    ytdlp_path: &Path,
+    tool_dir: &Path,
+    deno_opt: Option<&Path>,
+    cookies_opt: Option<&Path>,
+    meta: &MusicMeta,
+) -> Result<(String, String), String> {
+    let first_artist = meta
+        .artist
+        .split([',', '&'])
+        .next()
+        .unwrap_or(&meta.artist)
+        .trim()
+        .to_string();
+
+    let query = if first_artist.is_empty() {
+        meta.title.clone()
+    } else {
+        format!("{} - {}", first_artist, meta.title)
+    };
+
+    let mut cmd = silent_cmd(ytdlp_path);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    cmd.env("PATH", format!("{};{}", tool_dir.display(), old_path));
+    cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.args([
+        "--dump-json",
+        "--flat-playlist",
+        "--no-playlist",
+        "--no-warnings",
+        "--socket-timeout",
+        "10",
+    ]);
+    if let Some(deno_path) = deno_opt {
+        cmd.args(["--js-runtimes", &format!("deno:{}", deno_path.display())]);
+    }
+    if let Some(cookies_path) = cookies_opt {
+        cmd.arg("--cookies").arg(cookies_path);
+    }
+    cmd.arg(format!("ytsearch6:{}", query));
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("YouTube araması başlatılamadı: {}", e))?;
+    if !out.status.success() {
+        let err_s = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Şarkı eşleştirilemedi: {}", tail_utf8(&err_s, 220)));
+    }
+
+    let req_title_norm = norm_match_str(&meta.title);
+    let req_artist_norm = norm_match_str(&first_artist);
+    let title_tokens: Vec<&str> = req_title_norm
+        .split_whitespace()
+        .filter(|w| w.len() >= 2)
+        .collect();
+    let unwanted = [
+        "live", "concert", "cover", "karaoke", "instrumental", "slowed",
+        "reverb", "nightcore", "sped up", "speed up", "bass boosted",
+        "reaction", "tutorial", "lesson", "1 hour", "hour loop", "extended",
+        "remix", "acoustic", "parody",
+    ];
+
+    let stdout_s = String::from_utf8_lossy(&out.stdout);
+    let mut best: Option<(i32, String, String)> = None;
+
+    for line in stdout_s.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let is_live = v.get("is_live").and_then(|x| x.as_bool()).unwrap_or(false)
+            || v.get("live_status").and_then(|x| x.as_str()) == Some("is_live");
+        if is_live {
+            continue;
+        }
+
+        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        let raw_u = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
+        let cand_url = if !id.is_empty() {
+            format!("https://www.youtube.com/watch?v={}", id)
+        } else if raw_u.starts_with("http") {
+            raw_u.to_string()
+        } else {
+            continue;
+        };
+
+        let cand_title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let cand_channel = v
+            .get("channel")
+            .and_then(|x| x.as_str())
+            .or_else(|| v.get("uploader").and_then(|x| x.as_str()))
+            .unwrap_or("");
+        let cand_dur = v
+            .get("duration")
+            .and_then(|x| x.as_f64())
+            .map(|d| d.round() as i64)
+            .unwrap_or(0);
+
+        let ct_norm = norm_match_str(&cand_title);
+        let ch_norm = norm_match_str(cand_channel);
+        let ch_low = cand_channel.to_ascii_lowercase();
+
+        let mut score: i32 = 0;
+
+        if meta.duration_sec > 0 && cand_dur > 0 {
+            let diff = (cand_dur - meta.duration_sec as i64).abs();
+            score += if diff <= 3 {
+                60
+            } else if diff <= 8 {
+                42
+            } else if diff <= 15 {
+                20
+            } else if diff <= 30 {
+                0
+            } else if diff <= 60 {
+                -45
+            } else {
+                -120
+            };
+        }
+
+        if ch_low.ends_with("- topic") {
+            score += 36;
+        } else if ch_low.contains("vevo") {
+            score += 22;
+        }
+        if !req_artist_norm.is_empty() {
+            if ch_norm.contains(&req_artist_norm) {
+                score += 20;
+            }
+            if ct_norm.contains(&req_artist_norm) {
+                score += 10;
+            }
+        }
+        if ct_norm.contains("official audio") {
+            score += 24;
+        } else if ct_norm.contains("audio") {
+            score += 10;
+        } else if ct_norm.contains("official video") || ct_norm.contains("music video") {
+            score += 6;
+        }
+
+        if !title_tokens.is_empty() {
+            let matched = title_tokens.iter().filter(|w| ct_norm.contains(**w)).count();
+            score += ((matched * 30) / title_tokens.len()) as i32;
+        }
+
+        for kw in unwanted {
+            if !req_title_norm.contains(kw) && ct_norm.contains(kw) {
+                score -= 75;
+            }
+        }
+
+        if best.as_ref().map(|(sc, _, _)| score > *sc).unwrap_or(true) {
+            best = Some((score, cand_url, cand_title));
+        }
+    }
+
+    best.map(|(_, u, t)| (u, t))
+        .ok_or_else(|| "Bu şarkı için uygun ses kaynağı bulunamadı.".to_string())
+}
+
+fn run_music_download_inner(
+    bridge: &SharedBridgeStatus,
+    queue: &SharedQueue,
+    job_id: u64,
+    url: &str,
+    opts: &DownloadOptions,
+) -> Result<String, String> {
+    use std::io::{BufRead, Read};
+
+    let dir = find_tool_dir().ok_or_else(|| {
+        "Gerekli araçlar bulunamadı. 'Ayarlar & Kurulum' sekmesinden araçları kur.".to_string()
+    })?;
+    let ytdlp_path = dir.join("yt-dlp.exe");
+    let ffmpeg_path = dir.join("ffmpeg.exe");
+    if !ffmpeg_path.is_file() {
+        return Err("Müzik dönüştürme ve kapak gömme için ffmpeg.exe gerekli. 'Ayarlar & Kurulum' sekmesinden araçları kur.".to_string());
+    }
+    let deno_opt = find_deno_path(&dir);
+    let cookies_opt = find_cookies_file();
+
+    music_set_progress(bridge, queue, job_id, "Bilgi alınıyor", 5.0);
+
+    let mut meta = MusicMeta {
+        title: opts.title.trim().to_string(),
+        artist: opts.music_artist.trim().to_string(),
+        album: opts.music_album.trim().to_string(),
+        duration_sec: opts.music_duration,
+        cover_url: opts.thumbnail.trim().to_string(),
+    };
+
+    if meta.title.is_empty() || meta.artist.is_empty() {
+        let fetched = if url.to_ascii_lowercase().contains("://open.spotify.com/") {
+            fetch_spotify_meta(url)
+        } else {
+            fetch_apple_meta(url)
+        };
+        match fetched {
+            Ok(f) => {
+                if meta.title.is_empty() {
+                    meta.title = f.title;
+                }
+                if meta.artist.is_empty() {
+                    meta.artist = f.artist;
+                }
+                if meta.album.is_empty() {
+                    meta.album = f.album;
+                }
+                if meta.duration_sec == 0 {
+                    meta.duration_sec = f.duration_sec;
+                }
+                if meta.cover_url.is_empty() {
+                    meta.cover_url = f.cover_url;
+                }
+            }
+            Err(e) => {
+                if meta.title.is_empty() {
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    if is_job_cancelled(queue, job_id) {
+        return Err("İptal edildi.".to_string());
+    }
+
+    music_set_progress(bridge, queue, job_id, "Eşleştiriliyor", 12.0);
+    let (matched_url, matched_title) = find_best_youtube_audio_match(
+        &ytdlp_path,
+        &dir,
+        deno_opt.as_deref(),
+        cookies_opt.as_deref(),
+        &meta,
+    )?;
+    append_log(
+        "INFO",
+        &format!(
+            "[{}] Müzik eşleşti: '{}' ({}) -> '{}' ({})",
+            opts.source, meta.title, meta.artist, matched_title, matched_url
+        ),
+    );
+
+    if is_job_cancelled(queue, job_id) {
+        return Err("İptal edildi.".to_string());
+    }
+
+    let ts = now_secs();
+    let temp_dir = std::env::temp_dir();
+    let raw_prefix = format!("bdv_music_raw_{}_{}", ts, job_id);
+    let raw_tpl = temp_dir
+        .join(format!("{}.%(ext)s", raw_prefix))
+        .to_string_lossy()
+        .to_string();
+
+    music_set_progress(bridge, queue, job_id, "İndiriliyor", 20.0);
+
+    let mut ycmd = silent_cmd(&ytdlp_path);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    ycmd.env("PATH", format!("{};{}", dir.display(), old_path));
+    ycmd.env("PYTHONIOENCODING", "utf-8");
+    ycmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    ycmd.args([
+        "--newline",
+        "--progress",
+        "--no-playlist",
+        "--no-warnings",
+        "--concurrent-fragments",
+        "4",
+        "--ffmpeg-location",
+        &dir.to_string_lossy(),
+        "-f",
+        "bestaudio/best",
+        "-o",
+        &raw_tpl,
+    ]);
+    if let Some(ref deno_path) = deno_opt {
+        ycmd.args(["--js-runtimes", &format!("deno:{}", deno_path.display())]);
+    }
+    if let Some(ref cookies_path) = cookies_opt {
+        ycmd.arg("--cookies").arg(cookies_path);
+    }
+    ycmd.arg(&matched_url);
+
+    let mut child = ycmd
+        .spawn()
+        .map_err(|e| format!("yt-dlp başlatılamadı: {}", e))?;
+    let pid = child.id();
+    if set_active_pid(queue, job_id, Some(pid)) {
+        kill_process_tree(pid);
+    }
+
+    let stderr = child.stderr.take();
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(e) = stderr {
+            let _ = std::io::BufReader::new(e).read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    if let Some(stdout) = child.stdout.take() {
+        for line in std::io::BufReader::new(stdout).lines().flatten() {
+            if is_job_cancelled(queue, job_id) {
+                kill_process_tree(pid);
+                break;
+            }
+            if let Some(p) = parse_ytdlp_percent(&line) {
+                let mapped = 20.0 + (p.clamp(0.0, 100.0) * 0.65);
+                music_set_progress(bridge, queue, job_id, "İndiriliyor", mapped);
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("yt-dlp beklenirken hata: {}", e))?;
+    let _ = set_active_pid(queue, job_id, None);
+    let stderr_s = err_handle.join().unwrap_or_default();
+
+    let raw_file_opt = find_music_raw_file(&temp_dir, &raw_prefix);
+    if is_job_cancelled(queue, job_id) {
+        if let Some(rf) = raw_file_opt {
+            let _ = fs::remove_file(rf);
+        }
+        return Err("İptal edildi.".to_string());
+    }
+    if !status.success() || raw_file_opt.is_none() {
+        if let Some(rf) = raw_file_opt {
+            let _ = fs::remove_file(rf);
+        }
+        let tail = tail_utf8(&stderr_s, 260);
+        return Err(if tail.is_empty() {
+            "Ses indirilemedi.".to_string()
+        } else {
+            format!("Ses indirilemedi: {}", tail)
+        });
+    }
+    let raw_file = raw_file_opt.unwrap();
+
+    music_set_progress(bridge, queue, job_id, "Dönüştürülüyor", 90.0);
+
+    let cov_path = temp_dir.join(format!("bdv_music_cov_{}_{}.img", ts, job_id));
+    let mut has_cover = false;
+    if !meta.cover_url.is_empty() {
+        let hi_res = upgrade_cover_url(&meta.cover_url);
+        if curl_download_file(&hi_res, &cov_path) {
+            has_cover = true;
+        } else if hi_res != meta.cover_url && curl_download_file(&meta.cover_url, &cov_path) {
+            has_cover = true;
+        }
+    }
+
+    let out_dir = downloads_dir();
+    let _ = fs::create_dir_all(&out_dir);
+    let display_stem = if meta.artist.is_empty() {
+        meta.title.clone()
+    } else {
+        format!("{} - {}", meta.artist, meta.title)
+    };
+    let safe_stem = sanitize_music_filename(&display_stem);
+    let final_mp3 = unique_mp3_path(&out_dir, &safe_stem);
+
+    let run_encode = |with_cover: bool| -> Result<(bool, String), String> {
+        let mut ff = silent_cmd(&ffmpeg_path);
+        ff.arg("-y").arg("-i").arg(&raw_file);
+        if with_cover {
+            ff.arg("-i").arg(&cov_path);
+            ff.args(["-map", "0:a:0", "-map", "1:v:0"]);
+        } else {
+            ff.args(["-map", "0:a:0", "-vn"]);
+        }
+        ff.args(["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"]);
+        if with_cover {
+            ff.args([
+                "-c:v",
+                "mjpeg",
+                "-q:v",
+                "2",
+                "-metadata:s:v",
+                "title=Album cover",
+                "-metadata:s:v",
+                "comment=Cover (front)",
+                "-disposition:v:0",
+                "attached_pic",
+            ]);
+        }
+        ff.args(["-metadata", &format!("title={}", meta.title)]);
+        if !meta.artist.is_empty() {
+            ff.args(["-metadata", &format!("artist={}", meta.artist)]);
+        }
+        if !meta.album.is_empty() {
+            ff.args(["-metadata", &format!("album={}", meta.album)]);
+        }
+        ff.args(["-metadata", "comment=Şipşak"]);
+        ff.arg(&final_mp3);
+        run_ffmpeg_cancellable(ff, queue, job_id)
+    };
+
+    let mut enc_res = run_encode(has_cover);
+    if has_cover {
+        if let Ok((false, _)) = enc_res {
+            let _ = fs::remove_file(&final_mp3);
+            enc_res = run_encode(false);
+        }
+    }
+
+    let _ = fs::remove_file(&raw_file);
+    let _ = fs::remove_file(&cov_path);
+
+    let (ok, err_tail) = enc_res?;
+    if !ok {
+        let _ = fs::remove_file(&final_mp3);
+        return Err(format!("MP3 dönüştürme hatası: {}", tail_utf8(&err_tail, 240)));
+    }
+
+    let saved_name = final_mp3
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| format!("{}.mp3", safe_stem));
+    append_log("INFO", &format!("[{}] Müzik kaydedildi: {}", opts.source, saved_name));
+    Ok(format!("İndirildi (320 kbps MP3): {}", saved_name))
+}
+
 fn run_download_local_inner(
     app: &AppHandle,
     bridge: &SharedBridgeStatus,
@@ -1996,6 +2979,10 @@ fn run_download_local_inner(
     let fmt_norm = normalize_format(&opts.format);
     let is_gif = fmt_norm == "gif";
     let sub_mode = normalize_sub_mode(&opts.sub_mode);
+
+    if is_music_stream_url(&url) {
+        return run_music_download_inner(bridge, queue, job_id, &url, opts);
+    }
     let sub_lang = sanitize_sub_lang(&opts.sub_lang);
     let out_dir = downloads_dir();
 
@@ -3280,6 +4267,9 @@ fn start_local_bridge(
                         compress_preset: normalize_compress_preset(req.compress_preset.as_deref()),
                         compress_target_mb: normalize_compress_mb(req.compress_target_mb),
                         compress_codec: normalize_compress_codec(req.compress_codec.as_deref()),
+                        music_artist: req.music_artist.unwrap_or_default(),
+                        music_album: req.music_album.unwrap_or_default(),
+                        music_duration: req.music_duration.unwrap_or(0),
                         source: req.source,
                     };
 
@@ -3571,6 +4561,9 @@ fn enqueue_download(
         compress_preset: normalize_compress_preset(req.compress_preset.as_deref()),
         compress_target_mb: normalize_compress_mb(req.compress_target_mb),
         compress_codec: normalize_compress_codec(req.compress_codec.as_deref()),
+        music_artist: String::new(),
+        music_album: String::new(),
+        music_duration: 0,
         source: req.source.unwrap_or_else(|| "uygulama".to_string()),
     };
     let (item, _) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, false)?;
@@ -4099,6 +5092,9 @@ async fn download_local(
         compress_preset: normalize_compress_preset(compress_preset.as_deref()),
         compress_target_mb: normalize_compress_mb(compress_target_mb),
         compress_codec: normalize_compress_codec(compress_codec.as_deref()),
+        music_artist: String::new(),
+        music_album: String::new(),
+        music_duration: 0,
         source: "uygulama".to_string(),
     };
     let (_item, rx_opt) = enqueue_job(&app, queue.inner(), bridge.inner(), opts, true)?;

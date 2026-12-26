@@ -235,6 +235,49 @@
   display: inline;
   font-size: 11px;
 }
+
+/* Spotify ve Apple Music: hoparlör ikonu yanında sade indirme ikonu */
+.bdv-wrap.bdv-ig-icon.bdv-sp-icon,
+.bdv-wrap.bdv-ig-icon.bdv-am-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin: 0 2px;
+  vertical-align: middle;
+}
+.bdv-wrap.bdv-ig-icon.bdv-sp-icon .bdv-btn {
+  color: rgba(255, 255, 255, 0.72);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.bdv-wrap.bdv-ig-icon.bdv-sp-icon .bdv-btn:hover {
+  color: #ffffff;
+  opacity: 1;
+}
+.bdv-wrap.bdv-ig-icon.bdv-sp-icon .bdv-btn svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.9;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn {
+  color: rgba(255, 255, 255, 0.88);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon.bdv-light .bdv-btn {
+  color: rgba(29, 29, 31, 0.85);
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn:hover {
+  opacity: 0.75;
+}
+.bdv-wrap.bdv-ig-icon.bdv-am-icon .bdv-btn svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.9;
+}
 .bdv-wrap.bdv-ig-icon .bdv-btn.bdv-working svg {
   width: 14px;
   height: 14px;
