@@ -28,6 +28,249 @@
     --r-panel: 16px;
   }
 
+  /* Kalıcı İndirilenler Kütüphanesi (Geçmiş) */
+  .lib-head {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .lib-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+  .lib-search {
+    flex: 1 1 220px;
+    min-width: 180px;
+    height: 38px;
+    padding: 0 13px;
+    border-radius: var(--r-btn);
+    border: 1px solid var(--border);
+    background: var(--input);
+    color: var(--text);
+    font-size: 13.5px;
+    outline: none;
+    transition: border-color 0.16s ease;
+  }
+  .lib-search:focus {
+    border-color: var(--accent);
+  }
+  .lib-search::placeholder {
+    color: var(--muted);
+    opacity: 0.78;
+  }
+  .lib-filters {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .lib-pill {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--r-btn);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .lib-pill:hover {
+    border-color: var(--accent);
+  }
+  .lib-pill.active {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--accent-fg);
+  }
+  .lib-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 14px;
+  }
+  @media (max-width: 940px) {
+    .lib-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 620px) {
+    .lib-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .lib-card {
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    transition: border-color 0.16s ease, transform 0.16s ease;
+  }
+  .lib-card:hover {
+    border-color: rgba(122, 167, 255, 0.45);
+    transform: translateY(-1px);
+  }
+  .lib-thumb {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    width: 100%;
+    overflow: hidden;
+    background: #25203a;
+    cursor: pointer;
+  }
+  .lib-thumb-blur {
+    position: absolute;
+    inset: -12px;
+    width: calc(100% + 24px);
+    height: calc(100% + 24px);
+    object-fit: cover;
+    filter: blur(16px) brightness(0.45);
+    pointer-events: none;
+  }
+  .lib-thumb-img {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    z-index: 1;
+    transition: transform 0.2s ease;
+  }
+  .lib-thumb-img.lib-contain {
+    object-fit: contain;
+  }
+  .lib-card:hover .lib-thumb-img {
+    transform: scale(1.02);
+  }
+  .lib-thumb-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.12) 45%, transparent 100%);
+  }
+  .lib-badge-kind,
+  .lib-badge-dur {
+    position: absolute;
+    bottom: 8px;
+    z-index: 3;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #f4f6fb;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+    pointer-events: none;
+  }
+  .lib-badge-kind {
+    left: 10px;
+  }
+  .lib-badge-dur {
+    right: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .lib-body {
+    display: flex;
+    flex-direction: column;
+    padding: 11px 12px 12px;
+    gap: 3px;
+    flex: 1;
+  }
+  .lib-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lib-meta {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lib-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 9px;
+  }
+  .lib-act {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .lib-act:hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(122, 167, 255, 0.45);
+  }
+  .lib-act-del {
+    margin-left: auto;
+    color: var(--err);
+    border-color: rgba(248, 113, 113, 0.28);
+    background: rgba(248, 113, 113, 0.06);
+  }
+  .lib-act-del:hover {
+    background: rgba(248, 113, 113, 0.16);
+    border-color: rgba(248, 113, 113, 0.55);
+  }
+  .lib-act-del.armed {
+    background: var(--err);
+    border-color: var(--err);
+    color: #0d1220;
+  }
+  .lib-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 14px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .lib-refresh-btn {
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .lib-refresh-btn:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+  .lib-empty {
+    margin-top: 14px;
+    padding: 20px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 13.5px;
+  }
+
   * {
     box-sizing: border-box;
     margin: 0;
@@ -1015,16 +1258,27 @@
       <div id="local-status" class="status"></div>
     </section>
 
-    <!-- Geçmiş -->
+    <!-- Geçmiş / İndirilenler Kütüphanesi -->
     <section class="page" id="tab-history">
-      <div>
+      <div class="lib-head">
         <h1 class="title">Geçmiş</h1>
-        <p class="subtitle">Bu oturumda tamamlanan indirmeler burada listelenir.</p>
+        <p class="subtitle">İndirdiklerini ara, oynat veya sil.</p>
       </div>
-      <div id="history-list" class="queue-list">
-        <div id="history-empty" class="panel">
-          <p class="status">Henüz indirme geçmişi yok.</p>
+      <div class="lib-toolbar">
+        <input type="text" id="lib-search" class="lib-search" placeholder="Başlıkta ara" oninput="onLibSearchInput(this.value)" />
+        <div class="lib-filters" role="group" aria-label="Tür filtresi">
+          <button type="button" class="lib-pill active" data-kind="all" onclick="setLibFilter('all')">Tümü</button>
+          <button type="button" class="lib-pill" data-kind="video" onclick="setLibFilter('video')">Video</button>
+          <button type="button" class="lib-pill" data-kind="audio" onclick="setLibFilter('audio')">Ses</button>
+          <button type="button" class="lib-pill" data-kind="gif" onclick="setLibFilter('gif')">GIF</button>
         </div>
+      </div>
+      <div id="lib-status" class="status hidden" style="margin-top:10px;"></div>
+      <div id="lib-grid" class="lib-grid"></div>
+      <div id="lib-empty" class="lib-empty hidden">İndirilenler klasöründe henüz medya dosyası yok.</div>
+      <div class="lib-foot">
+        <span id="lib-count">0 dosya</span>
+        <button type="button" class="lib-refresh-btn" onclick="loadLibrary(true)">Yenile</button>
       </div>
     </section>
 
@@ -1682,17 +1936,376 @@ function setMode(m) {
   toggleCompressOpts();
 }
 
-function addHistoryItem(label, metaText) {
-  const empty = document.getElementById('history-empty');
-  if (empty) empty.classList.add('hidden');
-  const list = document.getElementById('history-list');
-  const row = document.createElement('div');
-  row.className = 'queue-item';
-  row.innerHTML = `<div class="queue-item-head"><span class="queue-name"></span><span class="queue-meta done">Tamamlandı</span></div><div class="status"></div>`;
-  row.querySelector('.queue-name').textContent = label;
-  row.querySelector('.status').textContent = metaText;
-  list.prepend(row);
+const LIB_GRADS = [
+  'linear-gradient(135deg, #3c2b54 0%, #2a2240 100%)',
+  'linear-gradient(135deg, #1d4239 0%, #16302b 100%)',
+  'linear-gradient(135deg, #4b3522 0%, #342419 100%)',
+  'linear-gradient(135deg, #253b59 0%, #1b2c43 100%)',
+  'linear-gradient(135deg, #4e2731 0%, #351b23 100%)',
+  'linear-gradient(135deg, #314223 0%, #222f1a 100%)',
+];
+
+let libItems = [];
+let libFilter = 'all';
+let libQuery = '';
+let libLoading = false;
+let libThumbMem = new Map();
+let libMetaQueue = [];
+let libMetaInFlight = 0;
+let libMetaQueuedKeys = new Set();
+let libRefreshTimer = null;
+let libArmedPath = '';
+let libArmedTimer = null;
+
+function libInvoke(cmd, args) {
+  if (typeof invoke === 'function') return invoke(cmd, args);
+  if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke(cmd, args);
+  if (window.__TAURI__?.invoke) return window.__TAURI__.invoke(cmd, args);
+  return Promise.reject(new Error('Tauri köprüsü bulunamadı.'));
 }
+
+function libHash(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
+function libKindLabel(kind) {
+  if (kind === 'video') return 'Video';
+  if (kind === 'audio') return 'Ses';
+  if (kind === 'gif') return 'GIF';
+  return 'Dosya';
+}
+
+function libFormatBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} KB`;
+  const mb = b / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1).replace('.', ',')} GB`;
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1).replace('.', ',')} MB`;
+}
+
+function libFormatRelDate(mtimeSec) {
+  if (!mtimeSec) return '';
+  const now = new Date();
+  const d = new Date(mtimeSec * 1000);
+  const startNow = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startD = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((startNow - startD) / 86400000);
+  if (diffDays <= 0) return 'bugün';
+  if (diffDays === 1) return 'dün';
+  if (diffDays < 7) return `${diffDays} gün önce`;
+  if (diffDays < 14) return 'geçen hafta';
+  if (diffDays < 30) return `${Math.floor(diffDays / 7)} hafta önce`;
+  if (diffDays < 365) return `${Math.floor(diffDays / 30)} ay önce`;
+  return `${Math.floor(diffDays / 365)} yıl önce`;
+}
+
+function libFormatDuration(sec) {
+  const s = Math.round(Number(sec || 0));
+  if (s <= 0) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function libSetStatus(msg, isErr) {
+  const el = document.getElementById('lib-status');
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = msg;
+  el.style.color = isErr ? 'var(--err)' : 'var(--muted)';
+  el.classList.remove('hidden');
+}
+
+function setLibFilter(kind) {
+  libFilter = kind;
+  document.querySelectorAll('.lib-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.kind === kind);
+  });
+  renderLibrary();
+}
+
+function onLibSearchInput(val) {
+  libQuery = String(val || '').trim().toLocaleLowerCase('tr-TR');
+  renderLibrary();
+}
+
+function libThumbKey(item) {
+  return `${item.path}|${item.size_bytes}|${item.mtime_sec}`;
+}
+
+function libApplyCardMeta(item, dataUrl, durationSec) {
+  const cards = document.querySelectorAll('.lib-card');
+  cards.forEach((card) => {
+    if (card.dataset.path !== item.path) return;
+    const durEl = card.querySelector('.lib-badge-dur');
+    if (durEl) {
+      const txt = libFormatDuration(durationSec);
+      durEl.textContent = txt;
+      durEl.classList.toggle('hidden', !txt);
+    }
+    if (dataUrl) {
+      const thumb = card.querySelector('.lib-thumb');
+      if (thumb && !thumb.querySelector('.lib-thumb-img')) {
+        if (item.kind === 'audio') {
+          const blur = document.createElement('img');
+          blur.className = 'lib-thumb-blur';
+          blur.alt = '';
+          blur.src = dataUrl;
+          thumb.prepend(blur);
+        }
+        const img = document.createElement('img');
+        img.className = item.kind === 'audio' ? 'lib-thumb-img lib-contain' : 'lib-thumb-img';
+        img.alt = '';
+        img.src = dataUrl;
+        thumb.insertBefore(img, thumb.querySelector('.lib-thumb-scrim'));
+      }
+    }
+  });
+}
+
+function libPumpMetaQueue() {
+  while (libMetaInFlight < 3 && libMetaQueue.length > 0) {
+    const item = libMetaQueue.shift();
+    const key = libThumbKey(item);
+    libMetaInFlight += 1;
+    libInvoke('get_library_item_meta', { path: item.path })
+      .then((res) => {
+        if (!res) return;
+        item.probed = true;
+        item.duration_sec = Number(res.duration_sec || 0);
+        item.has_thumb = Boolean(res.has_thumb && res.thumb_data_url);
+        libThumbMem.set(key, {
+          duration_sec: item.duration_sec,
+          thumb_data_url: res.thumb_data_url || '',
+        });
+        libApplyCardMeta(item, res.thumb_data_url || '', item.duration_sec);
+      })
+      .catch(() => {})
+      .finally(() => {
+        libMetaInFlight -= 1;
+        libMetaQueuedKeys.delete(key);
+        libPumpMetaQueue();
+      });
+  }
+}
+
+function libQueueMeta(item) {
+  const key = libThumbKey(item);
+  if (libThumbMem.has(key) || libMetaQueuedKeys.has(key)) return;
+  if (item.probed && !item.has_thumb) return;
+  libMetaQueuedKeys.add(key);
+  libMetaQueue.push(item);
+  libPumpMetaQueue();
+}
+
+function renderLibrary() {
+  const grid = document.getElementById('lib-grid');
+  const empty = document.getElementById('lib-empty');
+  const countEl = document.getElementById('lib-count');
+  if (!grid || !empty || !countEl) return;
+
+  const filtered = libItems.filter((it) => {
+    if (libFilter !== 'all' && it.kind !== libFilter) return false;
+    if (libQuery) {
+      const hay = `${it.title} ${it.file_name}`.toLocaleLowerCase('tr-TR');
+      if (!hay.includes(libQuery)) return false;
+    }
+    return true;
+  });
+
+  grid.innerHTML = '';
+  const total = libItems.length;
+  countEl.textContent = (libFilter === 'all' && !libQuery)
+    ? `${total} dosya`
+    : `${filtered.length} / ${total} dosya`;
+
+  if (filtered.length === 0) {
+    empty.textContent = total === 0
+      ? 'İndirilenler klasöründe henüz medya dosyası yok.'
+      : 'Arama veya filtreye uyan dosya bulunamadı.';
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+
+  filtered.forEach((item) => {
+    const key = libThumbKey(item);
+    const cached = libThumbMem.get(key);
+    const durSec = cached ? cached.duration_sec : item.duration_sec;
+    const dataUrl = cached ? cached.thumb_data_url : '';
+
+    const card = document.createElement('div');
+    card.className = 'lib-card';
+    card.dataset.path = item.path;
+
+    const thumb = document.createElement('div');
+    thumb.className = 'lib-thumb';
+    thumb.style.background = LIB_GRADS[libHash(item.file_name) % LIB_GRADS.length];
+    thumb.title = 'Oynat';
+    thumb.addEventListener('click', () => {
+      libInvoke('open_media_file', { path: item.path }).catch((err) => libSetStatus(String(err), true));
+    });
+
+    if (dataUrl) {
+      if (item.kind === 'audio') {
+        const blur = document.createElement('img');
+        blur.className = 'lib-thumb-blur';
+        blur.alt = '';
+        blur.src = dataUrl;
+        thumb.appendChild(blur);
+      }
+      const img = document.createElement('img');
+      img.className = item.kind === 'audio' ? 'lib-thumb-img lib-contain' : 'lib-thumb-img';
+      img.alt = '';
+      img.src = dataUrl;
+      thumb.appendChild(img);
+    }
+
+    const scrim = document.createElement('div');
+    scrim.className = 'lib-thumb-scrim';
+    thumb.appendChild(scrim);
+
+    const kindBadge = document.createElement('span');
+    kindBadge.className = 'lib-badge-kind';
+    kindBadge.textContent = libKindLabel(item.kind);
+    thumb.appendChild(kindBadge);
+
+    const durBadge = document.createElement('span');
+    const durTxt = libFormatDuration(durSec);
+    durBadge.className = durTxt ? 'lib-badge-dur' : 'lib-badge-dur hidden';
+    durBadge.textContent = durTxt;
+    thumb.appendChild(durBadge);
+
+    const body = document.createElement('div');
+    body.className = 'lib-body';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'lib-title';
+    titleEl.textContent = item.title;
+    titleEl.title = item.file_name;
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'lib-meta';
+    const rel = libFormatRelDate(item.mtime_sec);
+    metaEl.textContent = rel ? `${libFormatBytes(item.size_bytes)}, ${rel}` : libFormatBytes(item.size_bytes);
+
+    const actions = document.createElement('div');
+    actions.className = 'lib-actions';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'lib-act';
+    playBtn.textContent = '▶ Oynat';
+    playBtn.addEventListener('click', () => {
+      libInvoke('open_media_file', { path: item.path }).catch((err) => libSetStatus(String(err), true));
+    });
+
+    const folderBtn = document.createElement('button');
+    folderBtn.type = 'button';
+    folderBtn.className = 'lib-act';
+    folderBtn.textContent = 'Klasör';
+    folderBtn.addEventListener('click', () => {
+      libInvoke('reveal_media_file', { path: item.path }).catch((err) => libSetStatus(String(err), true));
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'lib-act lib-act-del';
+    const isArmed = libArmedPath === item.path;
+    delBtn.textContent = isArmed ? 'Emin misin?' : 'Sil';
+    delBtn.title = 'Dosyayı Çöp Kutusu\'na taşı';
+    if (isArmed) delBtn.classList.add('armed');
+    delBtn.addEventListener('click', () => {
+      if (libArmedPath !== item.path) {
+        libArmedPath = item.path;
+        clearTimeout(libArmedTimer);
+        renderLibrary();
+        libArmedTimer = setTimeout(() => {
+          libArmedPath = '';
+          renderLibrary();
+        }, 3500);
+        return;
+      }
+      clearTimeout(libArmedTimer);
+      libArmedPath = '';
+      delBtn.disabled = true;
+      libInvoke('delete_media_file', { path: item.path })
+        .then(() => {
+          libThumbMem.delete(key);
+          libItems = libItems.filter((x) => x.path !== item.path);
+          libSetStatus('', false);
+          renderLibrary();
+        })
+        .catch((err) => {
+          delBtn.disabled = false;
+          libSetStatus(String(err), true);
+        });
+    });
+
+    actions.appendChild(playBtn);
+    actions.appendChild(folderBtn);
+    actions.appendChild(delBtn);
+
+    body.appendChild(titleEl);
+    body.appendChild(metaEl);
+    body.appendChild(actions);
+
+    card.appendChild(thumb);
+    card.appendChild(body);
+    grid.appendChild(card);
+
+    if (!cached && (!item.probed || item.has_thumb)) {
+      libQueueMeta(item);
+    }
+  });
+}
+
+async function loadLibrary(force) {
+  if (libLoading) return;
+  libLoading = true;
+  if (force) libSetStatus('', false);
+  try {
+    const res = await libInvoke('list_library');
+    libItems = Array.isArray(res?.items) ? res.items : [];
+    renderLibrary();
+  } catch (err) {
+    libSetStatus(`Kütüphane okunamadı: ${err}`, true);
+  } finally {
+    libLoading = false;
+  }
+}
+
+function scheduleLibraryRefresh() {
+  clearTimeout(libRefreshTimer);
+  libRefreshTimer = setTimeout(() => loadLibrary(true), 250);
+}
+
+function addHistoryItem(_label, _metaText) {
+  scheduleLibraryRefresh();
+}
+
+(function initLibraryWatch() {
+  const histTab = document.getElementById('tab-history');
+  if (histTab) {
+    let wasActive = histTab.classList.contains('active');
+    new MutationObserver(() => {
+      const nowActive = histTab.classList.contains('active');
+      if (nowActive && !wasActive) loadLibrary(false);
+      wasActive = nowActive;
+    }).observe(histTab, { attributes: true, attributeFilter: ['class'] });
+  }
+  setTimeout(() => loadLibrary(false), 180);
+})();
 
 async function pasteUrl() {
   try {

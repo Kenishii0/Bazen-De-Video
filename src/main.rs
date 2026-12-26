@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.35";
+const CURRENT_VERSION: &str = "1.12.36";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -5407,6 +5407,510 @@ fn open_folder(path: String) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize, Clone)]
+struct LibraryItem {
+    path: String,
+    file_name: String,
+    title: String,
+    ext: String,
+    kind: String, // "video" | "audio" | "gif"
+    size_bytes: u64,
+    mtime_sec: u64,
+    duration_sec: f64,
+    has_thumb: bool,
+    probed: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct LibraryListResult {
+    downloads_dir: String,
+    items: Vec<LibraryItem>,
+}
+
+#[derive(Serialize, Clone)]
+struct LibraryMetaResult {
+    path: String,
+    duration_sec: f64,
+    has_thumb: bool,
+    thumb_data_url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct LibraryCacheEntry {
+    size: u64,
+    mtime: u64,
+    duration_sec: f64,
+    has_thumb: bool,
+    thumb_file: String,
+    probed: bool,
+}
+
+fn library_cache_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn library_cache_path() -> PathBuf {
+    app_data_dir().join("library_cache.json")
+}
+
+fn library_thumbs_dir() -> PathBuf {
+    app_data_dir().join("thumbs")
+}
+
+fn load_library_cache() -> HashMap<String, LibraryCacheEntry> {
+    let p = library_cache_path();
+    let Ok(raw) = fs::read_to_string(&p) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_library_cache(map: &HashMap<String, LibraryCacheEntry>) {
+    let dir = app_data_dir();
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(json) = serde_json::to_string(map) {
+        let _ = fs::write(library_cache_path(), json);
+    }
+}
+
+fn strip_win_verbatim(p: &Path) -> String {
+    let s = p.to_string_lossy().to_string();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s
+    }
+}
+
+fn classify_media_kind(path: &Path) -> Option<(&'static str, String)> {
+    let name_low = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if name_low.starts_with("bdv_gif_src_")
+        || name_low.starts_with("bdv_music_raw_")
+        || name_low.ends_with(".part")
+        || name_low.ends_with(".ytdl")
+        || name_low.ends_with(".tmp")
+    {
+        return None;
+    }
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => Some(("video", ext)),
+        "mp3" | "m4a" | "opus" | "ogg" | "flac" | "wav" | "aac" => Some(("audio", ext)),
+        "gif" => Some(("gif", ext)),
+        _ => None,
+    }
+}
+
+fn validate_library_file(raw_path: &str) -> Result<PathBuf, String> {
+    let dl = downloads_dir();
+    let canon_dl = fs::canonicalize(&dl).map_err(|_| "İndirilenler klasörü bulunamadı.".to_string())?;
+    let p = PathBuf::from(raw_path.trim());
+    if !p.is_file() {
+        return Err("Dosya bulunamadı.".to_string());
+    }
+    let canon_file = fs::canonicalize(&p).map_err(|_| "Dosya yolu çözülemedi.".to_string())?;
+    if canon_file.parent() != Some(canon_dl.as_path()) {
+        return Err("Geçersiz dosya konumu.".to_string());
+    }
+    if classify_media_kind(&canon_file).is_none() {
+        return Err("Desteklenmeyen dosya türü.".to_string());
+    }
+    Ok(PathBuf::from(strip_win_verbatim(&canon_file)))
+}
+
+fn fnv1a_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", h)
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((data.len() + 2) / 3) * 4);
+    let mut i = 0;
+    while i < data.len() {
+        let b0 = data[i];
+        let b1 = if i + 1 < data.len() { data[i + 1] } else { 0 };
+        let b2 = if i + 2 < data.len() { data[i + 2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if i + 1 < data.len() {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < data.len() {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+fn probe_duration_sec(ffprobe_path: &Path, file_path: &Path) -> f64 {
+    if !ffprobe_path.is_file() {
+        return 0.0;
+    }
+    let Ok(out) = silent_cmd(ffprobe_path)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(file_path)
+        .output()
+    else {
+        return 0.0;
+    };
+    if !out.status.success() {
+        return 0.0;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next().unwrap_or("").trim();
+    match first.parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => v,
+        _ => 0.0,
+    }
+}
+
+fn extract_media_thumb(
+    ffmpeg_path: &Path,
+    kind: &str,
+    file_path: &Path,
+    duration_sec: f64,
+    dest_jpg: &Path,
+) -> bool {
+    if !ffmpeg_path.is_file() {
+        return false;
+    }
+    let run_once = |seek: Option<f64>| -> bool {
+        let mut cmd = silent_cmd(ffmpeg_path);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        if let Some(s) = seek {
+            if s > 0.0 {
+                cmd.args(["-ss", &format!("{:.2}", s)]);
+            }
+        }
+        cmd.arg("-i").arg(file_path);
+        if kind == "audio" {
+            cmd.args(["-an", "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5"]);
+        } else {
+            cmd.args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5"]);
+        }
+        cmd.arg(dest_jpg);
+        let ok = cmd.status().map(|st| st.success()).unwrap_or(false);
+        if ok && fs::metadata(dest_jpg).map(|m| m.len() > 200).unwrap_or(false) {
+            true
+        } else {
+            let _ = fs::remove_file(dest_jpg);
+            false
+        }
+    };
+
+    if kind == "video" {
+        let seek = if duration_sec > 6.0 {
+            Some(2.0)
+        } else if duration_sec > 1.0 {
+            Some(duration_sec * 0.25)
+        } else {
+            None
+        };
+        if run_once(seek) {
+            return true;
+        }
+        if seek.is_some() {
+            return run_once(None);
+        }
+        return false;
+    }
+    run_once(None)
+}
+
+#[tauri::command]
+fn list_library() -> LibraryListResult {
+    let dl = downloads_dir();
+    let dl_str = strip_win_verbatim(&dl);
+    let cache = {
+        let _guard = library_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+        load_library_cache()
+    };
+
+    let mut items = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dl) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some((kind, ext)) = classify_media_kind(&p) else {
+                continue;
+            };
+            let Ok(md) = entry.metadata() else {
+                continue;
+            };
+            let size_bytes = md.len();
+            if size_bytes == 0 {
+                continue;
+            }
+            let mtime_sec = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let clean_path = strip_win_verbatim(&p);
+            let file_name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let title = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| file_name.clone());
+
+            let key = clean_path.to_ascii_lowercase();
+            let (duration_sec, has_thumb, probed) = match cache.get(&key) {
+                Some(c) if c.probed && c.size == size_bytes && c.mtime == mtime_sec => {
+                    (c.duration_sec, c.has_thumb, true)
+                }
+                _ => (0.0, false, false),
+            };
+
+            items.push(LibraryItem {
+                path: clean_path,
+                file_name,
+                title,
+                ext,
+                kind: kind.to_string(),
+                size_bytes,
+                mtime_sec,
+                duration_sec,
+                has_thumb,
+                probed,
+            });
+        }
+    }
+
+    items.sort_by(|a, b| {
+        b.mtime_sec
+            .cmp(&a.mtime_sec)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+
+    LibraryListResult {
+        downloads_dir: dl_str,
+        items,
+    }
+}
+
+#[tauri::command]
+async fn get_library_item_meta(path: String) -> Result<LibraryMetaResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = validate_library_file(&path)?;
+        let (kind, _) =
+            classify_media_kind(&target).ok_or_else(|| "Desteklenmeyen dosya türü.".to_string())?;
+        let md = fs::metadata(&target).map_err(|_| "Dosya okunamadı.".to_string())?;
+        let size = md.len();
+        let mtime = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let clean_path = strip_win_verbatim(&target);
+        let key = clean_path.to_ascii_lowercase();
+        let thumbs_dir = library_thumbs_dir();
+
+        let cached_opt = {
+            let _guard = library_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+            load_library_cache().get(&key).cloned()
+        };
+
+        if let Some(c) = cached_opt {
+            if c.probed && c.size == size && c.mtime == mtime {
+                if !c.has_thumb {
+                    return Ok(LibraryMetaResult {
+                        path: clean_path,
+                        duration_sec: c.duration_sec,
+                        has_thumb: false,
+                        thumb_data_url: String::new(),
+                    });
+                }
+                let tp = thumbs_dir.join(&c.thumb_file);
+                if let Ok(bytes) = fs::read(&tp) {
+                    if bytes.len() > 200 {
+                        return Ok(LibraryMetaResult {
+                            path: clean_path,
+                            duration_sec: c.duration_sec,
+                            has_thumb: true,
+                            thumb_data_url: format!("data:image/jpeg;base64,{}", b64_encode(&bytes)),
+                        });
+                    }
+                }
+            }
+        }
+
+        let Some(tool_dir) = find_tool_dir() else {
+            return Ok(LibraryMetaResult {
+                path: clean_path,
+                duration_sec: 0.0,
+                has_thumb: false,
+                thumb_data_url: String::new(),
+            });
+        };
+        let ffmpeg_path = tool_dir.join("ffmpeg.exe");
+        let ffprobe_path = tool_dir.join("ffprobe.exe");
+        if !ffmpeg_path.is_file() {
+            return Ok(LibraryMetaResult {
+                path: clean_path,
+                duration_sec: 0.0,
+                has_thumb: false,
+                thumb_data_url: String::new(),
+            });
+        }
+
+        let _ = fs::create_dir_all(&thumbs_dir);
+        let duration_sec = probe_duration_sec(&ffprobe_path, &target);
+        let thumb_file = format!("{}.jpg", fnv1a_hex(&format!("{}|{}|{}", key, size, mtime)));
+        let thumb_path = thumbs_dir.join(&thumb_file);
+        let has_thumb = extract_media_thumb(&ffmpeg_path, kind, &target, duration_sec, &thumb_path);
+
+        let thumb_data_url = if has_thumb {
+            fs::read(&thumb_path)
+                .ok()
+                .filter(|b| b.len() > 200)
+                .map(|b| format!("data:image/jpeg;base64,{}", b64_encode(&b)))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        {
+            let _guard = library_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = load_library_cache();
+            if let Some(old) = map.get(&key) {
+                if !old.thumb_file.is_empty() && old.thumb_file != thumb_file {
+                    let _ = fs::remove_file(thumbs_dir.join(&old.thumb_file));
+                }
+            }
+            map.insert(
+                key,
+                LibraryCacheEntry {
+                    size,
+                    mtime,
+                    duration_sec,
+                    has_thumb: !thumb_data_url.is_empty(),
+                    thumb_file: if !thumb_data_url.is_empty() { thumb_file } else { String::new() },
+                    probed: true,
+                },
+            );
+            save_library_cache(&map);
+        }
+
+        Ok(LibraryMetaResult {
+            path: clean_path,
+            duration_sec,
+            has_thumb: !thumb_data_url.is_empty(),
+            thumb_data_url,
+        })
+    })
+    .await
+    .map_err(|e| format!("Önizleme alınamadı: {}", e))?
+}
+
+#[tauri::command]
+fn open_media_file(path: String) -> Result<(), String> {
+    let target = validate_library_file(&path)?;
+    let clean = strip_win_verbatim(&target);
+    silent_cmd("powershell")
+        .env("BDV_TARGET", &clean)
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "Invoke-Item -LiteralPath $env:BDV_TARGET",
+        ])
+        .spawn()
+        .map_err(|e| format!("Dosya açılamadı: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_media_file(path: String) -> Result<(), String> {
+    let target = validate_library_file(&path)?;
+    let clean = strip_win_verbatim(&target);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", clean))
+            .spawn()
+            .map_err(|e| format!("Klasör açılamadı: {}", e))?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("explorer")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Klasör açılamadı: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_media_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = validate_library_file(&path)?;
+        let clean = strip_win_verbatim(&target);
+        let key = clean.to_ascii_lowercase();
+
+        let status = silent_cmd("powershell")
+            .env("BDV_TARGET", &clean)
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:BDV_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+            ])
+            .status()
+            .map_err(|e| format!("Silme başlatılamadı: {}", e))?;
+
+        if !status.success() || target.exists() {
+            return Err("Dosya Çöp Kutusu'na taşınamadı. Açık bir programda kullanılıyorsa kapatıp tekrar dene.".to_string());
+        }
+
+        let thumbs_dir = library_thumbs_dir();
+        {
+            let _guard = library_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = load_library_cache();
+            if let Some(old) = map.remove(&key) {
+                if !old.thumb_file.is_empty() {
+                    let _ = fs::remove_file(thumbs_dir.join(&old.thumb_file));
+                }
+            }
+            save_library_cache(&map);
+        }
+
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Silme hatası: {}", e))?
+}
+
 #[tauri::command]
 fn open_browser_extensions(browser: String) -> Result<BrowserOpenResult, String> {
     let b = browser.trim().to_ascii_lowercase();
@@ -5614,6 +6118,11 @@ fn main() {
             extract_extension_only,
             copy_to_clipboard,
             open_folder,
+            list_library,
+            get_library_item_meta,
+            open_media_file,
+            reveal_media_file,
+            delete_media_file,
             open_browser_extensions,
             get_logs,
             open_log_file,
