@@ -1275,7 +1275,7 @@
       </div>
       <div id="lib-status" class="status hidden" style="margin-top:10px;"></div>
       <div id="lib-grid" class="lib-grid"></div>
-      <div id="lib-empty" class="lib-empty hidden">İndirilenler klasöründe henüz medya dosyası yok.</div>
+      <div id="lib-empty" class="lib-empty hidden">Şipşak ile indirilmiş henüz bir dosya yok.</div>
       <div class="lib-foot">
         <span id="lib-count">0 dosya</span>
         <button type="button" class="lib-refresh-btn" onclick="loadLibrary(true)">Yenile</button>
@@ -2131,7 +2131,7 @@ function renderLibrary() {
 
   if (filtered.length === 0) {
     empty.textContent = total === 0
-      ? 'İndirilenler klasöründe henüz medya dosyası yok.'
+      ? 'Şipşak ile indirilmiş henüz bir dosya yok.'
       : 'Arama veya filtreye uyan dosya bulunamadı.';
     empty.classList.remove('hidden');
     return;

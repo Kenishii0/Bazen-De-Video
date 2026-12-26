@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const CURRENT_VERSION: &str = "1.12.36";
+const CURRENT_VERSION: &str = "1.12.37";
 const GITHUB_REPO: &str = "Kenishii0/Sipsak";
 const BRIDGE_ADDR: &str = "127.0.0.1:45820";
 const MAX_FINISHED_QUEUE_ITEMS: usize = 60;
@@ -2944,6 +2944,9 @@ fn run_music_download_inner(
         return Err(format!("MP3 dönüştürme hatası: {}", tail_utf8(&err_tail, 240)));
     }
 
+    if final_mp3.is_file() {
+        record_download_history(&final_mp3, "audio", &display_stem, url, &opts.source);
+    }
     let saved_name = final_mp3
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -3035,6 +3038,7 @@ fn run_download_local_inner(
         }
 
         if status.success() && gif_out.exists() {
+            record_download_history(&gif_out, "gif", &opts.title, &url, source);
             let ok_msg = format!("GIF indirildi! Klasör: {}", out_dir.display());
             emit_progress(app, "download", "Tamamlandı!", 100.0, "-", "0s");
             return Ok(ok_msg);
@@ -3426,6 +3430,7 @@ fn run_download_local_inner(
 
             match ff_res {
                 Ok((true, _)) if gif_out.exists() => {
+                    record_download_history(&gif_out, "gif", &opts.title, &url, source);
                     let note = if has_trim { " (kırpıldı)" } else { "" };
                     let ok_msg = format!("GIF hazır!{} Klasör: {}", note, out_dir.display());
                     append_log("INFO", &format!("[{}] (#{}) GIF başarılı: {}", source, job_id, url));
@@ -3444,6 +3449,24 @@ fn run_download_local_inner(
                 }
             }
         }
+
+        let mut history_final_path: Option<PathBuf> = if fmt_norm == "audio" {
+            last_audio_dest_path
+                .clone()
+                .filter(|p| p.exists())
+                .or_else(|| {
+                    last_dest_path.as_ref().and_then(|p| {
+                        if p.exists() {
+                            Some(p.clone())
+                        } else {
+                            let mp3 = p.with_extension("mp3");
+                            if mp3.exists() { Some(mp3) } else { None }
+                        }
+                    })
+                })
+        } else {
+            None
+        };
 
         if fmt_norm == "audio" && has_trim {
             if let Some(audio_path) = last_audio_dest_path
@@ -3477,6 +3500,13 @@ fn run_download_local_inner(
                     }
                 })
             });
+
+        if history_final_path.is_none() {
+            history_final_path = resolved_downloaded
+                .as_ref()
+                .filter(|p| p.exists())
+                .cloned();
+        }
 
         if fmt_norm == "video" {
             if sub_mode == "file" && !sub_lang.is_empty() {
@@ -3570,6 +3600,7 @@ fn run_download_local_inner(
                                     trim_end,
                                 ) {
                                     Ok(new_path) => {
+                                        history_final_path = Some(new_path.clone());
                                         append_log(
                                             "INFO",
                                             &format!(
@@ -3629,7 +3660,10 @@ fn run_download_local_inner(
                                 trim_start,
                                 trim_end,
                             ) {
-                                Ok(_) => extra_notes.push("kırpıldı".to_string()),
+                                Ok(new_path) => {
+                                    history_final_path = Some(new_path);
+                                    extra_notes.push("kırpıldı".to_string());
+                                }
                                 Err(e) => return Err(e),
                             }
                         }
@@ -3648,6 +3682,16 @@ fn run_download_local_inner(
         } else {
             format!(" ({})", extra_notes.join(", "))
         };
+        if let Some(ref saved_path) = history_final_path {
+            if saved_path.is_file() {
+                let rec_kind = if fmt_norm == "audio" { "audio" } else { "video" };
+                record_download_history(saved_path, rec_kind, &opts.title, &url, source);
+            } else {
+                append_log("WARN", &format!("[{}] (#{}) Geçmişe kaydedilecek dosya bulunamadı: {}", source, job_id, saved_path.display()));
+            }
+        } else {
+            append_log("WARN", &format!("[{}] (#{}) Geçmişe kaydedilecek dosya yolu tespit edilemedi.", source, job_id));
+        }
         let ok_msg = format!("{} indirildi!{} Klasör: {}", label, suffix, out_dir.display());
         append_log("INFO", &format!("[{}] (#{}) İndirme başarılı ({}): {}", source, job_id, fmt_norm, url));
         emit_progress(app, "download", "Tamamlandı!", 100.0, "-", "0s");
@@ -5504,21 +5548,209 @@ fn classify_media_kind(path: &Path) -> Option<(&'static str, String)> {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+struct HistoryEntry {
+    path: String,
+    file_name: String,
+    title: String,
+    ext: String,
+    kind: String, // "video" | "audio" | "gif"
+    size_bytes: u64,
+    downloaded_at: u64,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    url: String,
+}
+
+fn history_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn history_next_tmp_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+fn history_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Roaming"))
+        })
+        .unwrap_or_else(app_data_dir);
+    base.join("\u{015E}ip\u{015F}ak")
+}
+
+fn history_file_path() -> PathBuf {
+    history_dir().join("history.json")
+}
+
+fn load_history_entries() -> Vec<HistoryEntry> {
+    let target = history_file_path();
+    if let Ok(raw) = fs::read_to_string(&target) {
+        if let Ok(parsed) = serde_json::from_str::<Vec<HistoryEntry>>(&raw) {
+            return parsed;
+        }
+    }
+    let bak = history_dir().join("history.json.bak");
+    if let Ok(raw) = fs::read_to_string(&bak) {
+        if let Ok(parsed) = serde_json::from_str::<Vec<HistoryEntry>>(&raw) {
+            append_log("WARN", "history.json okunamadı, history.json.bak yedeğinden geri yüklendi.");
+            return parsed;
+        }
+    }
+    Vec::new()
+}
+
+fn save_history_atomic(entries: &[HistoryEntry]) -> Result<(), String> {
+    use std::io::Write;
+    let dir = history_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Geçmiş klasörü oluşturulamadı: {}", e))?;
+    let target = history_file_path();
+    let bak = dir.join("history.json.bak");
+    let tmp = dir.join(format!(
+        "history.json.tmp.{}.{}",
+        std::process::id(),
+        history_next_tmp_seq()
+    ));
+
+    let data = serde_json::to_vec_pretty(entries)
+        .map_err(|e| format!("Geçmiş JSON oluşturulamadı: {}", e))?;
+
+    {
+        let mut f = fs::File::create(&tmp)
+            .map_err(|e| format!("Geçici geçmiş dosyası oluşturulamadı: {}", e))?;
+        if let Err(e) = f.write_all(&data) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Geçici geçmiş dosyasına yazılamadı: {}", e));
+        }
+        if let Err(e) = f.sync_all() {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Geçici geçmiş dosyası diske yazılamadı: {}", e));
+        }
+    }
+
+    if let Ok(existing) = fs::read(&target) {
+        if serde_json::from_slice::<Vec<HistoryEntry>>(&existing).is_ok() {
+            let _ = fs::copy(&target, &bak);
+        }
+    }
+
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&target);
+        if let Err(e2) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            if !target.is_file() && bak.is_file() {
+                let _ = fs::copy(&bak, &target);
+            }
+            return Err(format!("Geçmiş dosyası güncellenemedi: {} / {}", e, e2));
+        }
+    }
+    Ok(())
+}
+
+fn record_download_history(file_path: &Path, kind: &str, raw_title: &str, url: &str, source: &str) {
+    if !file_path.is_file() {
+        return;
+    }
+    let clean_path = fs::canonicalize(file_path)
+        .map(|p| strip_win_verbatim(&p))
+        .unwrap_or_else(|_| strip_win_verbatim(file_path));
+    let key = clean_path.to_ascii_lowercase();
+    let p_obj = Path::new(&clean_path);
+    let file_name = p_obj
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let ext = p_obj
+        .extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let title = if !raw_title.trim().is_empty() {
+        raw_title.trim().to_string()
+    } else {
+        p_obj
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| file_name.clone())
+    };
+    let size_bytes = fs::metadata(p_obj).map(|m| m.len()).unwrap_or(0);
+    let entry = HistoryEntry {
+        path: clean_path,
+        file_name,
+        title,
+        ext,
+        kind: kind.to_string(),
+        size_bytes,
+        downloaded_at: now_secs(),
+        source: source.to_string(),
+        url: url.to_string(),
+    };
+
+    let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut entries = load_history_entries();
+    entries.retain(|e| {
+        let ek = strip_win_verbatim(Path::new(&e.path)).to_ascii_lowercase();
+        ek != key
+    });
+    entries.insert(0, entry);
+    entries.sort_by(|a, b| b.downloaded_at.cmp(&a.downloaded_at));
+    if let Err(err) = save_history_atomic(&entries) {
+        append_log("WARN", &format!("Geçmiş kaydedilemedi: {}", err));
+    }
+}
+
+fn remove_history_entry(raw_path: &str) {
+    let raw_key = strip_win_verbatim(Path::new(raw_path.trim())).to_ascii_lowercase();
+    let canon_key = fs::canonicalize(raw_path.trim())
+        .map(|p| strip_win_verbatim(&p).to_ascii_lowercase())
+        .unwrap_or_else(|_| raw_key.clone());
+
+    let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut entries = load_history_entries();
+    let before = entries.len();
+    entries.retain(|e| {
+        let ek = strip_win_verbatim(Path::new(&e.path)).to_ascii_lowercase();
+        ek != raw_key && ek != canon_key
+    });
+    if entries.len() != before {
+        if let Err(err) = save_history_atomic(&entries) {
+            append_log("WARN", &format!("Geçmiş kaydı silinemedi: {}", err));
+        }
+    }
+}
+
 fn validate_library_file(raw_path: &str) -> Result<PathBuf, String> {
-    let dl = downloads_dir();
-    let canon_dl = fs::canonicalize(&dl).map_err(|_| "İndirilenler klasörü bulunamadı.".to_string())?;
     let p = PathBuf::from(raw_path.trim());
     if !p.is_file() {
         return Err("Dosya bulunamadı.".to_string());
     }
     let canon_file = fs::canonicalize(&p).map_err(|_| "Dosya yolu çözülemedi.".to_string())?;
-    if canon_file.parent() != Some(canon_dl.as_path()) {
-        return Err("Geçersiz dosya konumu.".to_string());
+    let canon_clean = strip_win_verbatim(&canon_file);
+    let canon_key = canon_clean.to_ascii_lowercase();
+    let raw_key = strip_win_verbatim(&p).to_ascii_lowercase();
+
+    let entries = {
+        let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+        load_history_entries()
+    };
+    let in_history = entries.iter().any(|e| {
+        let ek = strip_win_verbatim(Path::new(&e.path)).to_ascii_lowercase();
+        if ek == canon_key || ek == raw_key {
+            return true;
+        }
+        fs::canonicalize(&e.path)
+            .map(|ep| strip_win_verbatim(&ep).to_ascii_lowercase() == canon_key)
+            .unwrap_or(false)
+    });
+    if !in_history {
+        return Err("Bu dosya Şipşak geçmişinde kayıtlı değil.".to_string());
     }
-    if classify_media_kind(&canon_file).is_none() {
-        return Err("Desteklenmeyen dosya türü.".to_string());
-    }
-    Ok(PathBuf::from(strip_win_verbatim(&canon_file)))
+    Ok(PathBuf::from(canon_clean))
 }
 
 fn fnv1a_hex(s: &str) -> String {
@@ -5639,68 +5871,90 @@ fn extract_media_thumb(
 
 #[tauri::command]
 fn list_library() -> LibraryListResult {
-    let dl = downloads_dir();
-    let dl_str = strip_win_verbatim(&dl);
+    let dl_str = strip_win_verbatim(&downloads_dir());
+    let entries = {
+        let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+        load_history_entries()
+    };
     let cache = {
         let _guard = library_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
         load_library_cache()
     };
 
     let mut items = Vec::new();
-    if let Ok(entries) = fs::read_dir(&dl) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let Some((kind, ext)) = classify_media_kind(&p) else {
-                continue;
-            };
-            let Ok(md) = entry.metadata() else {
-                continue;
-            };
-            let size_bytes = md.len();
-            if size_bytes == 0 {
-                continue;
-            }
-            let mtime_sec = md
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let clean_path = strip_win_verbatim(&p);
-            let file_name = p
-                .file_name()
+    for entry in entries {
+        let p = PathBuf::from(&entry.path);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(md) = fs::metadata(&p) else {
+            continue;
+        };
+        let size_bytes = md.len();
+        if size_bytes == 0 {
+            continue;
+        }
+        let file_mtime = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let clean_path = strip_win_verbatim(&p);
+        let file_name = if !entry.file_name.trim().is_empty() {
+            entry.file_name.clone()
+        } else {
+            p.file_name()
                 .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let title = p
-                .file_stem()
+                .unwrap_or_default()
+        };
+        let title = if !entry.title.trim().is_empty() {
+            entry.title.clone()
+        } else {
+            p.file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| file_name.clone());
+                .unwrap_or_else(|| file_name.clone())
+        };
+        let ext = if !entry.ext.trim().is_empty() {
+            entry.ext.to_ascii_lowercase()
+        } else {
+            p.extension()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default()
+        };
+        let kind = match entry.kind.as_str() {
+            "video" | "audio" | "gif" => entry.kind.clone(),
+            _ => classify_media_kind(&p)
+                .map(|(k, _)| k.to_string())
+                .unwrap_or_else(|| "video".to_string()),
+        };
 
-            let key = clean_path.to_ascii_lowercase();
-            let (duration_sec, has_thumb, probed) = match cache.get(&key) {
-                Some(c) if c.probed && c.size == size_bytes && c.mtime == mtime_sec => {
-                    (c.duration_sec, c.has_thumb, true)
-                }
-                _ => (0.0, false, false),
-            };
+        let key = clean_path.to_ascii_lowercase();
+        let (duration_sec, has_thumb, probed) = match cache.get(&key) {
+            Some(c) if c.probed && c.size == size_bytes && c.mtime == file_mtime => {
+                (c.duration_sec, c.has_thumb, true)
+            }
+            _ => (0.0, false, false),
+        };
+        let display_time = if entry.downloaded_at > 0 {
+            entry.downloaded_at
+        } else {
+            file_mtime
+        };
 
-            items.push(LibraryItem {
-                path: clean_path,
-                file_name,
-                title,
-                ext,
-                kind: kind.to_string(),
-                size_bytes,
-                mtime_sec,
-                duration_sec,
-                has_thumb,
-                probed,
-            });
-        }
+        items.push(LibraryItem {
+            path: clean_path,
+            file_name,
+            title,
+            ext,
+            kind,
+            size_bytes,
+            mtime_sec: display_time,
+            duration_sec,
+            has_thumb,
+            probed,
+        });
     }
 
     items.sort_by(|a, b| {
@@ -5904,6 +6158,7 @@ async fn delete_media_file(path: String) -> Result<(), String> {
             }
             save_library_cache(&map);
         }
+        remove_history_entry(&clean);
 
         Ok(())
     })
